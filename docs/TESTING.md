@@ -1,0 +1,53 @@
+# Build and test checklist
+
+Work through this in order. If a step fails, copy the exact error (Xcode's Issue navigator, ⌘5) and send it back.
+
+## 1. Build
+
+1. Unzip `recap.zip`, then `cd recap` in Terminal.
+2. Run `swift test`. You should see 29 tests pass.
+3. Run `./scripts/bootstrap.sh`, then `open App/Recap.xcodeproj`.
+4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
+5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
+6. Choose the **Recap** scheme and **My Mac**, then press ⌘R.
+
+## 2. Permissions (first launch)
+
+1. A record icon appears in the menu bar; there's no Dock icon. Click it.
+2. Allow Camera and Microphone when asked.
+3. Screen Recording: **System Settings → Privacy & Security → Screen & System Audio Recording** → enable Recap. Then quit (⌘Q from Xcode's Stop button) and run again.
+
+## 3. Record
+
+- [ ] Camera bubble appears bottom-left while the menu is open. Switch Circle / Square / Cutout and S / M / L. Cutout removes the background.
+- [ ] Turn on **Teleprompter**, paste a few sentences, and press **Start recording**.
+- [ ] A 3-2-1 countdown appears. The teleprompter shows under the menu bar and highlights words as you read them aloud.
+- [ ] Say "um" a couple of times and pause for 3 seconds once.
+- [ ] Press ⌥⇧P to pause, then again to resume. Press ⌥⇧R to finish.
+
+## 4. Process and edit
+
+- [ ] The editor opens and shows "Transcribing…". The first run downloads the Whisper model, which takes 1–3 minutes.
+- [ ] The transcript appears. Click a word and the video jumps there.
+- [ ] **Remove fillers & pauses**: the "um"s are struck through and the preview skips them.
+- [ ] The teleprompter, control bar and countdown are **not** in the video; the camera bubble **is**.
+- [ ] Drag the trim handles, then press **Save** to re-export.
+- [ ] Add an Anthropic key (Settings → AI), then click ✨ **Write title & summary**.
+
+## 5. Share
+
+- [ ] Set up Slack (docs/SETUP.md). **Share** → Slack → pick a channel → **Share**. Check that the video appears in Slack.
+- [ ] Paste a Slack message link into "Reply in a thread" and share again. Check that it lands as a thread reply.
+- [ ] Optional: set up Google (Drive + Chat) and Discord the same way. Set the Discord limit to 1 MB in Settings → Sharing to force the Drive route.
+
+## 6. MCP with Claude
+
+1. Copy the command from **Settings → MCP**, or run:
+
+   ```bash
+   claude mcp add recap -- "<path shown in Settings → MCP>"
+   ```
+
+2. In Claude Code, ask: "List my Recap recordings", then "Share my latest recording to #your-channel".
+
+To find the built app: in Xcode, **Product → Show Build Folder in Finder** → `Products/Debug/Recap.app`. Drag it to /Applications if you want the path in docs/SETUP.md to work.

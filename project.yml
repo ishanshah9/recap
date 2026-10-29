@@ -63,13 +63,13 @@ targets:
         product: WhisperKit
       # Bundle the MCP server inside the app (Contents/MacOS/recap-mcp) so
       # Claude can launch it from a stable, signed path.
-      - target: recap-mcp
+      - target: RecapMCP
         embed: true
         codeSign: true
         copy:
           destination: executables
 
-  recap-mcp:
+  RecapMCP:
     type: tool
     platform: macOS
     sources:
@@ -90,7 +90,7 @@ schemes:
     build:
       targets:
         Recap: all
-        recap-mcp: all
+        RecapMCP: all
     run:
       config: Debug
     archive:
