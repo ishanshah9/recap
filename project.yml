@@ -1,0 +1,97 @@
+# Generate the Xcode project with:  brew install xcodegen && xcodegen
+name: Recap
+options:
+  bundleIdPrefix: app.recap
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "5.0"
+    # Set this to your Apple Developer team ID (Xcode → Settings → Accounts).
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+
+packages:
+  RecapPackage:
+    path: .
+  MCP:
+    url: https://github.com/modelcontextprotocol/swift-sdk.git
+    from: 0.12.1
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit.git
+    from: 1.1.1
+
+targets:
+  Recap:
+    type: application
+    platform: macOS
+    sources:
+      - App/Sources
+      - path: App/Resources
+        optional: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Recap
+        LSApplicationCategoryType: public.app-category.productivity
+        LSMinimumSystemVersion: "15.0"
+        NSCameraUsageDescription: Recap shows your camera in a bubble on screen while you record.
+        NSMicrophoneUsageDescription: Recap records your voice with the video.
+        NSSpeechRecognitionUsageDescription: Recap listens while you record so the teleprompter can follow your voice. Speech is recognized on this Mac.
+        NSHumanReadableCopyright: ""
+    entitlements:
+      path: App/Recap.entitlements
+      properties:
+        com.apple.security.device.camera: true
+        com.apple.security.device.audio-input: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.recap.Recap
+        PRODUCT_NAME: Recap
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - package: RecapPackage
+        product: RecapCore
+      - package: WhisperKit
+        product: WhisperKit
+      # Bundle the MCP server inside the app (Contents/MacOS/recap-mcp) so
+      # Claude can launch it from a stable, signed path.
+      - target: recap-mcp
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+
+  recap-mcp:
+    type: tool
+    platform: macOS
+    sources:
+      - Sources/recap-mcp
+    settings:
+      base:
+        PRODUCT_NAME: recap-mcp
+        PRODUCT_BUNDLE_IDENTIFIER: app.recap.mcp
+        SKIP_INSTALL: YES
+    dependencies:
+      - package: RecapPackage
+        product: RecapCore
+      - package: MCP
+        product: MCP
+
+schemes:
+  Recap:
+    build:
+      targets:
+        Recap: all
+        recap-mcp: all
+    run:
+      config: Debug
+    archive:
+      config: Release

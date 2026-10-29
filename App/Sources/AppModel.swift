@@ -1,0 +1,92 @@
+import Foundation
+import Observation
+import RecapCore
+import UserNotifications
+
+/// App-wide state: the library, settings, and the recorder.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    let library = LibraryStore()
+    let settingsStore = SettingsStore()
+    let secrets: SecretStore = Secrets.standard()
+    let recorder = RecordingCoordinator()
+
+    private(set) var recordings: [Recording] = []
+    var settings: RecapSettings {
+        didSet { try? settingsStore.save(settings) }
+    }
+    /// Recording ids currently being transcribed/exported/summarized, with a status line.
+    var processing: [String: String] = [:]
+    var lastError: String?
+
+    private var watcher: DispatchSourceFileSystemObject?
+
+    private init() {
+        settings = settingsStore.load()
+        watchLibrary()
+    }
+
+    func reload() {
+        recordings = (try? library.list()) ?? []
+    }
+
+    func recording(_ id: String) -> Recording? {
+        recordings.first { $0.id == id } ?? (try? library.load(id))
+    }
+
+    /// Saves and refreshes the in-memory copy.
+    func save(_ recording: Recording) {
+        do {
+            try library.save(recording)
+            if let i = recordings.firstIndex(where: { $0.id == recording.id }) {
+                recordings[i] = recording
+            } else {
+                reload()
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func delete(_ id: String) {
+        try? library.delete(id)
+        reload()
+    }
+
+    var shareService: ShareService {
+        ShareService(library: library, settings: settings, secrets: secrets)
+    }
+
+    var summarizer: Summarizer? {
+        guard let key = secrets.get(.anthropicAPIKey), !key.isEmpty else { return nil }
+        return Summarizer(client: ClaudeClient(apiKey: key, model: settings.claudeModel))
+    }
+
+    func notify(_ title: String, _ body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
+    /// Picks up changes the MCP server makes (new titles, share records).
+    private func watchLibrary() {
+        try? FileManager.default.createDirectory(at: library.root, withIntermediateDirectories: true)
+        let fd = open(library.root.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+}

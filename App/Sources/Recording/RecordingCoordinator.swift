@@ -1,0 +1,345 @@
+import AVFoundation
+import Observation
+import RecapCore
+import ScreenCaptureKit
+import SwiftUI
+
+struct RecordingOptions: Codable, Equatable {
+    var displayID: CGDirectDisplayID?
+    var cameraEnabled = true
+    var cameraID: String?
+    var microphoneID: String?
+    var shape: BubbleShape = .circle
+    var size: BubbleSize = .medium
+    var captureSystemAudio = true
+    var teleprompterEnabled = false
+    var script = ""
+
+    static let key = "recordingOptions"
+
+    static func load() -> RecordingOptions {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let o = try? JSONDecoder().decode(RecordingOptions.self, from: data) else { return RecordingOptions() }
+        return o
+    }
+
+    func save() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key)
+    }
+}
+
+@MainActor
+@Observable
+final class RecordingCoordinator {
+    enum Phase: Equatable {
+        case idle
+        case countdown(Int)
+        case recording
+        case paused
+        case finishing
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var elapsed: TimeInterval = 0
+    var options = RecordingOptions.load() {
+        didSet { options.save() }
+    }
+    var error: String?
+
+    var isRecording: Bool { phase != .idle }
+
+    private var engine: ScreenCaptureEngine?
+    private var bubble: CameraBubble?
+    private var teleprompter: TeleprompterWindow?
+    private var speech: LiveSpeechFollower?
+    private var controlBar: NSPanel?
+    private var countdownPanel: NSPanel?
+    private var recordingID: String?
+    private var timer: Timer?
+    private var segmentStart: Date?
+    private var accumulated: TimeInterval = 0
+    /// True while start() is setting up, before the phase changes.
+    private var starting = false
+
+    // MARK: Devices
+
+    static var microphones: [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+    }
+
+    static func displays() async throws -> [SCDisplay] {
+        do {
+            return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true).displays
+        } catch {
+            throw CaptureError.permissionDenied
+        }
+    }
+
+    // MARK: Camera preview
+
+    /// Shows the camera bubble before recording so it can be positioned and styled.
+    func showPreview() {
+        guard options.cameraEnabled, bubble == nil, let screen = targetScreen else { return }
+        let bubble = CameraBubble(shape: options.shape, size: options.size)
+        do {
+            try bubble.show(on: screen, cameraID: options.cameraID)
+            self.bubble = bubble
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func hidePreview() {
+        guard phase == .idle, !starting else { return }
+        if let bubble {
+            options.shape = bubble.state.shape
+            options.size = bubble.state.size
+        }
+        bubble?.hide()
+        bubble = nil
+    }
+
+    func updatePreviewStyle() {
+        bubble?.state.shape = options.shape
+        bubble?.state.size = options.size
+    }
+
+    private var targetScreen: NSScreen? {
+        options.displayID.flatMap(NSScreen.with(displayID:)) ?? NSScreen.main
+    }
+
+    // MARK: Lifecycle
+
+    func toggle() {
+        switch phase {
+        case .idle: Task { await start() }
+        case .recording, .paused: Task { await stop() }
+        default: break
+        }
+    }
+
+    func start() async {
+        guard phase == .idle, !starting else { return }
+        starting = true
+        defer { starting = false }
+        error = nil
+        do {
+            let displays = try await Self.displays()
+            guard let display = displays.first(where: { $0.displayID == options.displayID }) ?? displays.first,
+                  let screen = NSScreen.with(displayID: display.displayID) ?? NSScreen.main
+            else { throw CaptureError.noDisplay }
+
+            if options.cameraEnabled {
+                if bubble == nil {
+                    let b = CameraBubble(shape: options.shape, size: options.size)
+                    try b.show(on: screen, cameraID: options.cameraID)
+                    bubble = b
+                }
+            }
+
+            let script = options.script.trimmingCharacters(in: .whitespacesAndNewlines)
+            if options.teleprompterEnabled, !script.isEmpty {
+                let t = TeleprompterWindow(script: script)
+                t.show(on: screen)
+                teleprompter = t
+                if await LiveSpeechFollower.requestAuthorization() {
+                    let model = t.model
+                    speech = LiveSpeechFollower(
+                        onText: { text in Task { @MainActor in model.recognized(text) } },
+                        onStatus: { status in Task { @MainActor in model.setSpeechStatus(status) } }
+                    )
+                } else {
+                    t.model.setSpeechStatus("Allow Speech Recognition in System Settings to follow your voice")
+                }
+            }
+
+            try await runCountdown(on: screen)
+
+            // Exclude every Recap window from the capture except the camera bubble.
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let ourApp = content.applications.first { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            let bubbleWindowID = bubble?.windowNumber.map { CGWindowID($0) }
+            let bubbleWindows = content.windows.filter { $0.windowID == bubbleWindowID }
+
+            let recording = try AppModel.shared.library.create(script: teleprompter == nil ? nil : script)
+            recordingID = recording.id
+
+            let engine = ScreenCaptureEngine()
+            let speech = self.speech
+            engine.onMicrophoneBuffer = { buffer in speech?.append(buffer) }
+            engine.onStopWithError = { [weak self] error in
+                self?.error = error.localizedDescription
+                Task { await self?.stop() }
+            }
+            let micID = options.microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
+            try await engine.start(.init(
+                display: display, excludedApp: ourApp, exceptWindows: bubbleWindows,
+                microphoneID: micID, captureSystemAudio: options.captureSystemAudio
+            ), to: AppModel.shared.library.rawVideoURL(for: recording.id))
+            self.engine = engine
+
+            speech?.start()
+            bubble?.setRecording(true)
+            showControlBar(on: screen)
+            phase = .recording
+            accumulated = 0
+            segmentStart = Date()
+            startTimer()
+        } catch {
+            self.error = error.localizedDescription
+            await tearDown(deleteRecording: true)
+        }
+    }
+
+    func togglePause() {
+        switch phase {
+        case .recording:
+            engine?.pause()
+            accumulated += Date().timeIntervalSince(segmentStart ?? Date())
+            segmentStart = nil
+            phase = .paused
+        case .paused:
+            engine?.resume()
+            segmentStart = Date()
+            phase = .recording
+        default:
+            break
+        }
+    }
+
+    func stop() async {
+        guard phase == .recording || phase == .paused, let engine, let id = recordingID else { return }
+        phase = .finishing
+        do {
+            let duration = try await engine.stop()
+            let dir = AppModel.shared.library.directory(for: id)
+            try engine.layout.save(to: dir)
+            try AppModel.shared.library.update(id) {
+                $0.rawDuration = duration
+                $0.status = .processing
+            }
+            await tearDown(deleteRecording: false)
+            AppModel.shared.reload()
+            WindowOpener.openEditor(id)
+            ProcessingPipeline.run(recordingID: id)
+        } catch {
+            self.error = error.localizedDescription
+            await tearDown(deleteRecording: true)
+        }
+    }
+
+    func cancel() async {
+        await engine?.cancel()
+        await tearDown(deleteRecording: true)
+    }
+
+    private func tearDown(deleteRecording: Bool) async {
+        timer?.invalidate()
+        timer = nil
+        speech?.stop()
+        speech = nil
+        teleprompter?.hide()
+        teleprompter = nil
+        if let bubble {
+            options.shape = bubble.state.shape
+            options.size = bubble.state.size
+        }
+        bubble?.hide()
+        bubble = nil
+        controlBar?.orderOut(nil)
+        controlBar = nil
+        countdownPanel?.orderOut(nil)
+        countdownPanel = nil
+        engine = nil
+        if deleteRecording, let id = recordingID { AppModel.shared.delete(id) }
+        recordingID = nil
+        phase = .idle
+        elapsed = 0
+    }
+
+    // MARK: Countdown, timer, controls
+
+    private func runCountdown(on screen: NSScreen) async throws {
+        let seconds = AppModel.shared.settings.countdownSeconds
+        guard seconds > 0 else { return }
+        let panel = FloatingPanel(rootView: CountdownView(coordinator: self), size: CGSize(width: 220, height: 220), movable: false)
+        panel.setFrameOrigin(NSPoint(x: screen.frame.midX - 110, y: screen.frame.midY - 110))
+        panel.orderFrontRegardless()
+        countdownPanel = panel
+        for n in stride(from: seconds, through: 1, by: -1) {
+            phase = .countdown(n)
+            try await Task.sleep(for: .seconds(1))
+            if phase == .idle { throw CancellationError() }
+        }
+        panel.orderOut(nil)
+        countdownPanel = nil
+    }
+
+    private func startTimer() {
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.elapsed = self.accumulated + (self.segmentStart.map { Date().timeIntervalSince($0) } ?? 0)
+            }
+        }
+    }
+
+    private func showControlBar(on screen: NSScreen) {
+        let size = CGSize(width: 260, height: 52)
+        let panel = FloatingPanel(rootView: ControlBarView(coordinator: self), size: size)
+        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.minY + 24))
+        panel.orderFrontRegardless()
+        controlBar = panel
+    }
+}
+
+struct CountdownView: View {
+    let coordinator: RecordingCoordinator
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.7))
+            if case .countdown(let n) = coordinator.phase {
+                Text("\(n)")
+                    .font(.system(size: 110, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText(countsDown: true))
+            }
+        }
+        .animation(.snappy, value: coordinator.phase)
+    }
+}
+
+struct ControlBarView: View {
+    let coordinator: RecordingCoordinator
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Circle()
+                .fill(coordinator.phase == .paused ? Color.orange : Color.red)
+                .frame(width: 10, height: 10)
+            Text(TimeFormat.clock(coordinator.elapsed))
+                .font(.system(.body, design: .monospaced))
+                .foregroundStyle(.white)
+                .frame(width: 56, alignment: .leading)
+            Button { coordinator.togglePause() } label: {
+                Image(systemName: coordinator.phase == .paused ? "play.fill" : "pause.fill")
+            }
+            .help("Pause / resume (⌥⇧P)")
+            Button { Task { await coordinator.stop() } } label: {
+                Image(systemName: "stop.fill").foregroundStyle(.red)
+            }
+            .help("Finish (⌥⇧R)")
+            Button { Task { await coordinator.cancel() } } label: {
+                Image(systemName: "trash")
+            }
+            .help("Discard")
+        }
+        .buttonStyle(.plain)
+        .font(.title3)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black.opacity(0.8), in: Capsule())
+    }
+}
