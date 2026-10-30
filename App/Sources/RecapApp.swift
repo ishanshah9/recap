@@ -47,7 +47,10 @@ enum WindowID {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         HotKeyCenter.shared.register()
-        Task { @MainActor in AppModel.shared.reload() }
+        Task { @MainActor in
+            AppModel.shared.reload()
+            AppModel.shared.resumeInterruptedProcessing()
+        }
     }
 
     // The MCP server edits recording.json files inside subfolders, which the

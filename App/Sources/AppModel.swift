@@ -56,6 +56,25 @@ final class AppModel {
         reload()
     }
 
+    /// Recordings left mid-processing by a quit or crash get processed again.
+    /// A recording whose capture never finished can't be recovered.
+    func resumeInterruptedProcessing() {
+        for rec in recordings where processing[rec.id] == nil {
+            let hasVideo = FileManager.default.fileExists(atPath: library.rawVideoURL(for: rec.id).path)
+            switch rec.status {
+            case .processing where hasVideo && rec.rawDuration > 0:
+                ProcessingPipeline.run(recordingID: rec.id)
+            case .recording:
+                var failed = rec
+                failed.status = .failed
+                failed.lastError = "Recap quit before this recording finished."
+                save(failed)
+            default:
+                break
+            }
+        }
+    }
+
     var shareService: ShareService {
         ShareService(library: library, settings: settings, secrets: secrets)
     }

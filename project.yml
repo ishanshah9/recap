@@ -68,6 +68,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: RecapCore
+      - sdk: AVKit.framework
       - package: WhisperKit
         product: WhisperKit
       # Bundle the MCP server inside the app (Contents/MacOS/recap-mcp) so

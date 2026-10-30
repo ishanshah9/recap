@@ -23,7 +23,7 @@ struct EditorView: View {
             if let rec {
                 HSplitView {
                     VStack(alignment: .leading, spacing: 12) {
-                        VideoPlayer(player: player)
+                        PlayerView(player: player)
                             .aspectRatio(16 / 10, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         TrimBar(
@@ -307,6 +307,27 @@ struct EditorView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Player
+
+/// AppKit's AVPlayerView. SwiftUI's VideoPlayer crashes on macOS 27 while
+/// building its metadata inside a split view, so it isn't used.
+struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
     }
 }
 
