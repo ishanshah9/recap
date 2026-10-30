@@ -75,6 +75,26 @@ final class AppModel {
         }
     }
 
+    /// Channels/spaces per destination, cached for the session because
+    /// people can belong to hundreds of Google Chat spaces.
+    private(set) var channelCache: [DestinationKind: [ChatChannel]] = [:]
+
+    func channels(for destination: DestinationKind, refresh: Bool = false) async throws -> [ChatChannel] {
+        if !refresh, let cached = channelCache[destination] { return cached }
+        let channels: [ChatChannel]
+        switch destination {
+        case .slack:
+            guard let token = secrets.get(.slackUserToken) else { return [] }
+            channels = try await SlackClient(token: token).listChannels()
+        case .googleChat:
+            channels = try await GoogleChatClient(tokens: GoogleTokenProvider(secrets: secrets)).listSpaces()
+        case .discord:
+            channels = settings.discordWebhooks.map { ChatChannel(id: $0.name, name: $0.name) }
+        }
+        if destination != .discord { channelCache[destination] = channels }
+        return channels
+    }
+
     var shareService: ShareService {
         ShareService(library: library, settings: settings, secrets: secrets)
     }

@@ -57,6 +57,7 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - Shapes: circle, rounded square, cutout. Sizes: S, M, L. It's draggable, and its shape and size can be changed on hover before recording; controls are hidden while recording.
 - Cutout uses Vision person segmentation (balanced quality) with a soft edge, plus automatic 3:4 head-and-shoulders framing that eases to follow you.
 - The camera image is mirrored, like a mirror.
+- **Multiple displays:** the bubble can be dragged freely to any display, before or during recording. It appears in the video only while it's on the display being recorded. Choosing a different display in the menu moves the bubble to that display. The preview stays on screen after the menu closes, so it can be positioned; × on the bubble or the Camera toggle hides it.
 
 ### 5.3 Teleprompter
 - A panel under the menu bar near the camera, with adjustable font size, spoken words dimmed and the next word highlighted.
@@ -83,6 +84,9 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - Message format is per-platform markup: 🎬 **Title** · duration, then the description, chapters, and the Drive link when used.
 - Link parsing handles Slack permalinks (including reply links with `thread_ts`), Google Chat room, `mail.google.com` and `spaces/…` forms, and Discord channel and thread links.
 - Share history is stored per recording; the last 10 targets are remembered for one-click reuse.
+- **Choosing channels:** the share sheet lists every channel or space you belong to. For Google Chat that's named spaces first, then group chats; DMs are behind a toggle. The list is searchable, and you can select several. Each selected channel gets **a new thread containing the video**. Google Chat uses a unique thread key, so this also works in spaces with in-line threading. Pasting a thread link replies in that one thread instead.
+- **Pins:** any channel or space can be pinned. Pins appear first in the share sheet and in `list_destinations`, in the order you choose; drag to reorder in the share sheet or in Settings → Sharing.
+- Posting to several channels uploads to Drive at most once. One failing channel doesn't stop the others; results are shown per channel.
 
 ### 5.7 MCP server (`recap-mcp`, stdio)
 
@@ -93,8 +97,9 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 | `get_transcript` | Transcript on the edited timeline, optionally with timestamps |
 | `generate_title_summary` | Claude-written title, summary and chapters; saved by default, respecting custom edits |
 | `update_recording` | Set the title and/or description |
-| `list_destinations` | Slack channels, Chat spaces, Discord webhooks and recent targets |
-| `share_recording` | Post to a channel or thread with routing, overrides and chapters toggle |
+| `list_destinations` | Slack channels, Chat spaces (with kind), Discord webhooks; pinned first; `query` search for people in hundreds of spaces |
+| `pin_destination` | Pin, unpin or reposition a channel/space |
+| `share_recording` | Post to one or more channels (`channels`), each as a new thread, or reply in a `thread`; routing, overrides, chapters toggle |
 
 Recordings are addressed by id, unique prefix, or `latest`. The server shares the library, settings and Keychain with the app. The Claude API key is optional for MCP use, since the client model can read the transcript and write the post text itself.
 

@@ -229,6 +229,19 @@ struct SharingSettings: View {
                 Text("Discord webhooks accept 10 MB on most servers (more on boosted servers). Google Chat accepts up to 200 MB; Slack up to 1 GB.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section {
+                ForEach(model.shareService.configuredDestinations, id: \.self) { kind in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(kind.displayName).font(.headline)
+                        PinnedChannelsEditor(destination: kind)
+                    }
+                }
+            } header: {
+                Text("Pinned channels")
+            } footer: {
+                Text("Pinned channels and spaces appear first when sharing and in Claude's list. Drag to reorder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Google Drive") {
                 Picker("Link access", selection: $model.settings.driveLinkAccess) {
                     Text("Anyone in my organization").tag(DriveLinkAccess.domain)

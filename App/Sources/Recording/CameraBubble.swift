@@ -22,8 +22,9 @@ final class BubbleState {
     }
 }
 
-/// The on-screen camera window. It's a real window on the recorded display,
-/// so ScreenCaptureKit captures it like Loom's bubble.
+/// The on-screen camera window. It can be dragged to any display; it appears
+/// in the video only while it's on the display being recorded (it's a real
+/// window there, which the capture includes).
 @MainActor
 final class CameraBubble {
     let camera = CameraController()
@@ -36,16 +37,44 @@ final class CameraBubble {
     }
 
     var windowNumber: Int? { panel?.windowNumber }
+    var frame: NSRect? { panel?.frame }
 
-    func show(on screen: NSScreen, cameraID: String?) throws {
+    /// Called when the user closes the bubble with its × button.
+    var onClose: (() -> Void)?
+
+    /// Shows the bubble at `origin` if that's on a screen, else in the
+    /// bottom-left corner of `screen`, like Loom.
+    func show(on screen: NSScreen, at origin: NSPoint? = nil, cameraID: String?) throws {
         try camera.start(deviceID: cameraID)
-        let view = CameraBubbleView(state: state, camera: camera) { [weak self] in self?.resize() }
+        let view = CameraBubbleView(
+            state: state, camera: camera,
+            onLayoutChange: { [weak self] in self?.resize() },
+            onClose: { [weak self] in self?.onClose?() }
+        )
         let panel = FloatingPanel(rootView: view, size: state.frameSize)
-        // Bottom-left corner, like Loom.
-        let visible = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: visible.minX + 32, y: visible.minY + 32))
+        let size = state.frameSize
+        if let origin, NSScreen.screens.contains(where: { $0.frame.intersects(NSRect(origin: origin, size: size)) }) {
+            panel.setFrameOrigin(origin)
+        } else {
+            let visible = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: visible.minX + 32, y: visible.minY + 32))
+        }
         panel.orderFrontRegardless()
         self.panel = panel
+    }
+
+    /// Moves the bubble onto `screen`, keeping its offset from the
+    /// bottom-left corner and staying fully on screen.
+    func move(to screen: NSScreen) {
+        guard let panel else { return }
+        let current = NSScreen.screens.first { $0.frame.contains(NSPoint(x: panel.frame.midX, y: panel.frame.midY)) } ?? panel.screen
+        guard current != screen else { return }
+        let from = current?.visibleFrame ?? screen.visibleFrame
+        let to = screen.visibleFrame
+        var origin = NSPoint(x: to.minX + (panel.frame.minX - from.minX), y: to.minY + (panel.frame.minY - from.minY))
+        origin.x = min(max(to.minX, origin.x), to.maxX - panel.frame.width)
+        origin.y = min(max(to.minY, origin.y), to.maxY - panel.frame.height)
+        panel.setFrameOrigin(origin)
     }
 
     func setRecording(_ recording: Bool) {
@@ -73,10 +102,17 @@ struct CameraBubbleView: View {
     @Bindable var state: BubbleState
     let camera: CameraController
     let onLayoutChange: () -> Void
+    let onClose: () -> Void
     @State private var hovering = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            // Fully transparent pixels don't take clicks, so in cutout mode the
+            // cleared background would be impossible to grab. A near-invisible
+            // fill keeps the whole frame draggable before recording starts.
+            if state.shape == .cutout && !state.isRecording {
+                Rectangle().fill(.black.opacity(hovering ? 0.12 : 0.01))
+            }
             LayerView(layer: camera.layer)
                 .clipShape(clipShape)
                 .overlay(border)
@@ -84,6 +120,19 @@ struct CameraBubbleView: View {
 
             if hovering && !state.isRecording {
                 controls.padding(8)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if hovering && !state.isRecording {
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.65))
+                }
+                .buttonStyle(.plain)
+                .help("Hide camera")
+                .padding(4)
             }
         }
         .frame(width: state.frameSize.width, height: state.frameSize.height)
@@ -152,6 +201,14 @@ final class LayerHostView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    // Dragging anywhere on the camera image moves the bubble, including
+    // across displays.
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
 
     override func layout() {
         super.layout()

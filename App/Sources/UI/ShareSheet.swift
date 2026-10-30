@@ -10,8 +10,7 @@ struct ShareSheet: View {
 
     @State private var destination: DestinationKind = .slack
     @State private var channels: [ChatChannel] = []
-    @State private var channelID: String?
-    @State private var channelFilter = ""
+    @State private var selection: Set<String> = []
     @State private var threadLink = ""
     @State private var method: ShareMethod = .auto
     @State private var title = ""
@@ -20,7 +19,7 @@ struct ShareSheet: View {
     @State private var saveAsDefault = true
     @State private var loadingChannels = false
     @State private var status: String?
-    @State private var result: ShareRecord?
+    @State private var outcome: ShareOutcome?
     @State private var error: String?
 
     private var recording: Recording? { model.recording(recordingID) }
@@ -35,6 +34,7 @@ struct ShareSheet: View {
     }
 
     private var parsedThread: ParsedChatLink? { ChatLinkParser.parse(threadLink) }
+    private var replyingInThread: Bool { !threadLink.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -48,14 +48,14 @@ struct ShareSheet: View {
                 } actions: {
                     SettingsLink { Text("Open Settings") }
                 }
-            } else if let result {
-                success(result)
+            } else if let outcome {
+                results(outcome)
             } else {
                 form
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 620)
         .task {
             if let rec = recording {
                 title = rec.title
@@ -63,7 +63,6 @@ struct ShareSheet: View {
             }
             if let recent = model.settings.recentTargets.first(where: { configured.contains($0.destination) }) {
                 destination = recent.destination
-                channelID = recent.channel
             } else if let first = configured.first {
                 destination = first
             }
@@ -71,40 +70,46 @@ struct ShareSheet: View {
             await loadChannels()
         }
         .onChange(of: destination) {
-            channelID = nil
+            selection = []
             Task { await loadChannels() }
         }
         .onChange(of: threadLink) {
-            // A pasted thread link picks its destination and channel.
-            guard let link = parsedThread, configured.contains(link.destination) else { return }
-            if destination != link.destination { destination = link.destination }
-            if link.destination != .discord { channelID = link.channel }
+            // A pasted thread link picks its destination.
+            guard let link = parsedThread, configured.contains(link.destination), destination != link.destination else { return }
+            destination = link.destination
         }
     }
 
     // MARK: Form
 
     private var form: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("Destination", selection: $destination) {
-                ForEach(configured, id: \.self) { Text($0.displayName).tag($0) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("Destination", selection: $destination) {
+                    ForEach(configured, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Button {
+                    Task { await loadChannels(refresh: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("Reload the list")
+                if loadingChannels { ProgressView().controlSize(.small) }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
-            channelPicker
+            ChannelPicker(destination: destination, channels: channels, selection: $selection, disabled: replyingInThread)
 
-            TextField("Reply in a thread — paste a message or thread link (optional)", text: $threadLink)
+            TextField("Or reply in an existing thread — paste its link (optional)", text: $threadLink)
                 .textFieldStyle(.roundedBorder)
-            if !threadLink.isEmpty, parsedThread == nil, destination != .slack || Double(threadLink) == nil {
-                Text("That doesn't look like a \(destination.displayName) link.").font(.caption).foregroundStyle(.orange)
-            }
+            Text(targetSummary).font(.caption).foregroundStyle(.secondary)
 
             Divider()
 
             TextField("Title", text: $title).textFieldStyle(.roundedBorder).font(.headline)
             TextEditor(text: $description)
-                .frame(height: 110)
+                .frame(height: 90)
                 .scrollContentBackground(.hidden)
                 .padding(4)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
@@ -128,7 +133,7 @@ struct ShareSheet: View {
                     Text(previewText).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 140)
+                .frame(maxHeight: 120)
             }
 
             if let error {
@@ -139,38 +144,45 @@ struct ShareSheet: View {
                 if let status { ProgressView().controlSize(.small); Text(status).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Share") { Task { await share() } }
+                Button(shareButtonTitle) { Task { await share() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(status != nil || (channelID == nil && parsedThread == nil) || title.isEmpty)
+                    .disabled(status != nil || title.isEmpty || (!replyingInThread && selection.isEmpty))
             }
         }
     }
 
-    @ViewBuilder private var channelPicker: some View {
-        let filtered = channelFilter.isEmpty ? channels : channels.filter { $0.name.localizedCaseInsensitiveContains(channelFilter) }
-        HStack {
-            if destination != .discord {
-                TextField("Filter", text: $channelFilter).textFieldStyle(.roundedBorder).frame(width: 140)
+    private var noun: String {
+        destination == .googleChat ? "space" : destination == .discord ? "webhook" : "channel"
+    }
+
+    private var targetSummary: String {
+        if replyingInThread {
+            guard let link = parsedThread else {
+                return destination == .slack && Double(threadLink) != nil
+                    ? "Replies in that thread." : "That doesn't look like a \(destination.displayName) thread link."
             }
-            Picker(destination == .googleChat ? "Space" : destination == .discord ? "Webhook" : "Channel", selection: $channelID) {
-                Text("Choose…").tag(String?.none)
-                ForEach(filtered) { c in
-                    Text(c.isPrivate && destination == .slack ? "🔒 \(c.name)" : c.name).tag(Optional(c.id))
-                }
-            }
-            if loadingChannels { ProgressView().controlSize(.small) }
+            return link.thread == nil ? "Posts a new thread in the linked \(noun)." : "Replies in that thread (the list above is ignored)."
         }
+        switch selection.count {
+        case 0: return "Select one or more \(noun)s. Each gets a new thread with the video."
+        case 1: return "Starts a new thread with the video in 1 \(noun)."
+        default: return "Starts a new thread with the video in each of \(selection.count) \(noun)s."
+        }
+    }
+
+    private var shareButtonTitle: String {
+        !replyingInThread && selection.count > 1 ? "Share to \(selection.count)" : "Share"
     }
 
     private var methodExplanation: String {
         let size = ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
         let limit = ByteCountFormatter.string(fromByteCount: model.settings.directUploadLimit(for: destination), countStyle: .file)
         switch (method, resolvedMethod) {
-        case (.auto, .direct): return "\(size) fits \(destination.displayName)'s \(limit) limit, so it will be uploaded into the chat."
-        case (.auto, _): return "\(size) is over \(destination.displayName)'s \(limit) limit, so it goes to Google Drive and the post links to it."
-        case (.direct, _): return "Uploads the \(size) video into the chat."
-        case (.drive, _): return "Uploads to Google Drive (\(model.settings.driveLinkAccess.rawValue) link) and posts the link."
+        case (.auto, .direct): return "\(size) fits \(destination.displayName)'s \(limit) limit, so it's uploaded into each post."
+        case (.auto, _): return "\(size) is over \(destination.displayName)'s \(limit) limit, so it's uploaded to Google Drive once and every post links to it."
+        case (.direct, _): return "Uploads the \(size) video into each post."
+        case (.drive, _): return "Uploads to Google Drive once (\(model.settings.driveLinkAccess.rawValue) link) and every post links to it."
         }
     }
 
@@ -183,17 +195,25 @@ struct ShareSheet: View {
         )
     }
 
-    private func success(_ record: ShareRecord) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Posted to \(record.targetDescription)", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
-            if let link = record.permalink ?? record.driveLink {
+    private func results(_ outcome: ShareOutcome) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(outcome.records.enumerated()), id: \.offset) { _, record in
                 HStack {
-                    Text(link).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(link, forType: .string)
+                    Label(record.targetDescription, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Spacer()
+                    if let link = record.permalink ?? record.driveLink {
+                        Button("Copy link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(link, forType: .string)
+                        }
+                        if let url = URL(string: link) { Link("Open", destination: url) }
                     }
-                    if let url = URL(string: link) { Link("Open", destination: url) }
+                }
+            }
+            ForEach(Array(outcome.failures.enumerated()), id: \.offset) { _, failure in
+                VStack(alignment: .leading) {
+                    Label(failure.target.displayName, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                    Text(failure.message).font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
@@ -202,20 +222,15 @@ struct ShareSheet: View {
 
     // MARK: Actions
 
-    private func loadChannels() async {
+    private func loadChannels(refresh: Bool = false) async {
         loadingChannels = true
         defer { loadingChannels = false }
         error = nil
         do {
-            switch destination {
-            case .slack:
-                guard let token = model.secrets.get(.slackUserToken) else { channels = []; return }
-                channels = try await SlackClient(token: token).listChannels()
-            case .googleChat:
-                channels = try await GoogleChatClient(tokens: GoogleTokenProvider(secrets: model.secrets)).listSpaces()
-            case .discord:
-                channels = model.settings.discordWebhooks.map { ChatChannel(id: $0.name, name: $0.name) }
-                if channelID == nil, channels.count == 1 { channelID = channels[0].id }
+            channels = try await model.channels(for: destination, refresh: refresh)
+            if selection.isEmpty, let recent = model.settings.recentTargets.first(where: { $0.destination == destination }),
+               channels.contains(where: { $0.id == recent.channel }) || model.settings.isPinned(destination, recent.channel) {
+                selection = [recent.channel]
             }
         } catch {
             channels = []
@@ -238,26 +253,40 @@ struct ShareSheet: View {
             }
 
             let service = model.shareService
-            var target = try await service.resolveTarget(
-                destination: destination,
-                channel: channelID,
-                thread: threadLink.isEmpty ? nil : threadLink
-            )
-            if target.channelName == nil { target.channelName = channels.first { $0.id == target.channel }?.name }
+            let targets: [ShareTarget]
+            if replyingInThread {
+                targets = [try await service.resolveTarget(destination: destination, channel: nil, thread: threadLink)]
+            } else {
+                // Keep the on-screen order: pinned first, then the list.
+                let names = Dictionary(channels.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+                let ordered = model.settings.pins(for: destination).map(\.id) + channels.map(\.id)
+                var seen = Set<String>()
+                targets = ordered.filter { selection.contains($0) && seen.insert($0).inserted }.map { id in
+                    ShareTarget(
+                        destination: destination, channel: id,
+                        channelName: names[id] ?? model.settings.pins(for: destination).first { $0.id == id }?.name
+                    )
+                }
+            }
 
             status = resolvedMethod == .drive ? "Uploading to Google Drive…" : "Uploading…"
-            let record = try await service.share(ShareRequest(
-                recordingID: recordingID, target: target, method: method,
+            let outcome = try await service.share(ShareRequest(
+                recordingID: recordingID, targets: targets, method: method,
                 title: title, description: description, includeChapters: includeChapters
             )) { progress in
                 Task { @MainActor in
-                    status = progress == .uploadingToDrive ? "Uploading to Google Drive…" : "Posting…"
+                    switch progress {
+                    case .uploadingToDrive: status = "Uploading to Google Drive…"
+                    case .posting(let target): status = "Posting to \(target.channelName ?? target.channel)…"
+                    }
                 }
             }
-            model.settings.remember(target)
+            for target in targets where !outcome.failures.contains(where: { $0.target == target }) {
+                model.settings.remember(target)
+            }
             model.reload()
             status = nil
-            result = record
+            self.outcome = outcome
         } catch {
             status = nil
             self.error = error.localizedDescription

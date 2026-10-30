@@ -143,7 +143,7 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
             secrets: MemorySecretStore([.slackUserToken: "xoxp-test"]), transport: http
         )
         let target = ShareTarget(destination: .slack, channel: "C024BE91L", channelName: "#eng", thread: "1700000000.123456")
-        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target, title: "Custom title"))
+        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target, title: "Custom title")).records[0]
 
         #expect(record.method == .direct)
         #expect(record.permalink == "https://acme.slack.com/files/F123")
@@ -187,7 +187,7 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         ])
         let service = ShareService(library: library, settings: settings, secrets: secrets, transport: http)
         let target = try await service.resolveTarget(destination: .discord, channel: "ENG", thread: "https://discord.com/channels/G1/999")
-        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target))
+        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target)).records[0]
 
         #expect(record.method == .drive)
         #expect(record.driveLink == "https://drive.google.com/file/d/D1/view")
@@ -228,7 +228,7 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
             secrets: MemorySecretStore([.googleRefreshToken: "r", .googleClientID: "c"]), transport: http
         )
         let target = try await service.resolveTarget(destination: nil, channel: nil, thread: "https://chat.google.com/room/AAA/T1")
-        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target))
+        let record = try await service.share(ShareRequest(recordingID: rec.id, target: target)).records[0]
         #expect(record.permalink == "https://chat.google.com/room/AAA/T1")
 
         let post = http.sent.last!
@@ -357,5 +357,135 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         #expect(SecretKey.discordWebhook(name: "eng-updates").environmentName == "RECAP_DISCORD_WEBHOOK_ENG_UPDATES")
         let env = EnvironmentSecretStore(environment: ["RECAP_ANTHROPIC_API_KEY": "k"])
         #expect(env.get(.anthropicAPIKey) == "k")
+    }
+}
+
+@Suite struct GoogleChatSpacesTests {
+    func service(_ http: MockTransport, settings: RecapSettings = RecapSettings(), library: LibraryStore? = nil) throws -> ShareService {
+        http.on("oauth2.googleapis.com/token", json: ["access_token": "ya29.x", "expires_in": 3600])
+        return ShareService(
+            library: try library ?? tempLibrary(), settings: settings,
+            secrets: MemorySecretStore([.googleRefreshToken: "r", .googleClientID: "c"]), transport: http
+        )
+    }
+
+    static var spaces: [String: Any] { [
+        "spaces": [
+            ["name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"],
+            ["name": "spaces/ENG", "displayName": "Engineering", "spaceType": "SPACE"],
+            ["name": "spaces/ENGL", "displayName": "Eng Leads", "spaceType": "SPACE"],
+            ["name": "spaces/GRP", "displayName": "Launch crew", "spaceType": "GROUP_CHAT"],
+            ["name": "spaces/DES", "displayName": "Design reviews", "spaceType": "SPACE"],
+        ],
+        "nextPageToken": "",
+    ] }
+
+    @Test func listsSpacesByKindThenName() async throws {
+        let http = MockTransport()
+        http.on("oauth2.googleapis.com/token", json: ["access_token": "ya29.x", "expires_in": 3600])
+        http.on("chat.googleapis.com/v1/spaces", json: Self.spaces)
+        let tokens = GoogleTokenProvider(secrets: MemorySecretStore([.googleRefreshToken: "r", .googleClientID: "c"]), transport: http)
+        let spaces = try await GoogleChatClient(tokens: tokens, transport: http).listSpaces()
+        #expect(spaces.map(\.name) == ["Design reviews", "Eng Leads", "Engineering", "Launch crew", "Direct message DM1"])
+        #expect(spaces.map(\.kind) == ["Space", "Space", "Space", "Group chat", "Direct message"])
+    }
+
+    @Test func nameMatchingPrefersExactThenPinnedThenUnique() throws {
+        let all = [
+            ChatChannel(id: "spaces/ENG", name: "Engineering"),
+            ChatChannel(id: "spaces/ENGL", name: "Eng Leads"),
+            ChatChannel(id: "spaces/DES", name: "Design reviews"),
+        ]
+        #expect(try ShareService.match("engineering", in: all, label: "space").id == "spaces/ENG")
+        #expect(try ShareService.match("design", in: all, label: "space").id == "spaces/DES")
+        #expect(throws: ShareError.self) { try ShareService.match("eng", in: all, label: "space") }
+        let pinned = [PinnedChannel(destination: .googleChat, id: "spaces/ENGL", name: "Eng Leads")]
+        #expect(try ShareService.match("eng", in: all, pinned: pinned, label: "space").id == "spaces/ENGL")
+        #expect(throws: ShareError.self) { try ShareService.match("marketing", in: all, label: "space") }
+    }
+
+    @Test func postsANewThreadInEachSpaceAndUploadsToDriveOnce() async throws {
+        let library = try tempLibrary()
+        let rec = try makeRecording(in: library, size: 5000)
+        var settings = RecapSettings()
+        settings.directUploadLimits[.googleChat] = 1000  // force Drive
+        settings.driveDomain = "acme.com"
+        let http = MockTransport()
+        let service = try service(http, settings: settings, library: library)
+        http.on("chat.googleapis.com/v1/spaces?", json: Self.spaces)
+        http.on("upload/drive/v3/files", headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?upload_id=S1"], json: [:])
+        http.on("upload_id=S1", json: ["id": "D1", "webViewLink": "https://drive.google.com/file/d/D1/view"])
+        http.on("files/D1/permissions", json: [:])
+        http.on("spaces/ENG/messages", json: ["name": "spaces/ENG/messages/M1", "thread": ["name": "spaces/ENG/threads/T1"]])
+        http.on("spaces/DES/messages", json: ["name": "spaces/DES/messages/M2", "thread": ["name": "spaces/DES/threads/T2"]])
+
+        let targets = try await service.resolveTargets(destination: .googleChat, channels: ["Engineering", "design"], thread: nil)
+        #expect(targets.map(\.channel) == ["spaces/ENG", "spaces/DES"])
+        let outcome = try await service.share(ShareRequest(recordingID: rec.id, targets: targets))
+
+        #expect(outcome.failures.isEmpty)
+        #expect(outcome.records.map(\.permalink) == ["https://chat.google.com/room/ENG/T1", "https://chat.google.com/room/DES/T2"])
+        #expect(http.sent.filter { $0.request.url!.absoluteString.contains("uploadType=resumable") }.count == 1)
+
+        let posts = http.sent.enumerated().filter { $0.element.request.url!.path.hasSuffix("/messages") }
+        #expect(posts.count == 2)
+        for (i, post) in posts {
+            let thread = http.json(i)["thread"] as? [String: Any]
+            #expect((thread?["threadKey"] as? String)?.hasPrefix("recap-") == true)
+            #expect(post.request.url!.absoluteString.contains("messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"))
+        }
+        let keys = posts.map { (http.json($0.offset)["thread"] as? [String: Any])?["threadKey"] as? String }
+        #expect(Set(keys).count == 2)
+        #expect(try library.load(rec.id).shares.count == 2)
+    }
+
+    @Test func oneFailingSpaceDoesNotStopTheOthers() async throws {
+        let library = try tempLibrary()
+        let rec = try makeRecording(in: library, size: 100)
+        let http = MockTransport()
+        let service = try service(http, library: library)
+        http.on("spaces/A/attachments:upload", json: ["attachmentDataRef": ["resourceName": "R"]])
+        http.on("spaces/A/messages", status: 403, json: ["error": ["message": "no permission"]])
+        http.on("spaces/B/attachments:upload", json: ["attachmentDataRef": ["resourceName": "R"]])
+        http.on("spaces/B/messages", json: ["name": "spaces/B/messages/M", "thread": ["name": "spaces/B/threads/T"]])
+        let outcome = try await service.share(ShareRequest(recordingID: rec.id, targets: [
+            ShareTarget(destination: .googleChat, channel: "spaces/A"),
+            ShareTarget(destination: .googleChat, channel: "spaces/B"),
+        ]))
+        #expect(outcome.records.count == 1)
+        #expect(outcome.failures.map(\.target.channel) == ["spaces/A"])
+    }
+
+    @Test func threadOnlyWithOneChannel() async throws {
+        let service = try service(MockTransport())
+        await #expect(throws: ShareError.self) {
+            try await service.resolveTargets(destination: .googleChat, channels: ["spaces/A", "spaces/B"], thread: "spaces/A/threads/T")
+        }
+    }
+}
+
+@Suite struct PinTests {
+    @Test func pinReorderAndUnpin() throws {
+        var s = RecapSettings()
+        for (id, name) in [("spaces/A", "Alpha"), ("spaces/B", "Beta"), ("spaces/C", "Gamma")] {
+            s.setPinned(true, destination: .googleChat, channel: ChatChannel(id: id, name: name))
+        }
+        s.setPinned(true, destination: .slack, channel: ChatChannel(id: "C1", name: "#eng"))
+        #expect(s.pins(for: .googleChat).map(\.name) == ["Alpha", "Beta", "Gamma"])
+
+        s.movePins(for: .googleChat, fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        #expect(s.pins(for: .googleChat).map(\.name) == ["Gamma", "Alpha", "Beta"])
+        s.movePin(.googleChat, "spaces/C", to: 2)
+        #expect(s.pins(for: .googleChat).map(\.name) == ["Alpha", "Beta", "Gamma"])
+        s.movePin(.googleChat, "spaces/A", to: 1)
+        #expect(s.pins(for: .googleChat).map(\.name) == ["Beta", "Alpha", "Gamma"])
+
+        s.setPinned(false, destination: .googleChat, channel: ChatChannel(id: "spaces/A", name: "Alpha"))
+        #expect(s.pins(for: .googleChat).map(\.name) == ["Beta", "Gamma"])
+        #expect(s.isPinned(.slack, "C1"))
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("recap-pins-\(UUID().uuidString).json")
+        try SettingsStore(url: url).save(s)
+        #expect(SettingsStore(url: url).load().pinnedChannels == s.pinnedChannels)
     }
 }

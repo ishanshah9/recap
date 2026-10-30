@@ -17,6 +17,19 @@ public struct DiscordWebhook: Codable, Hashable, Sendable, Identifiable {
     public init(name: String) { self.name = name }
 }
 
+public struct PinnedChannel: Codable, Hashable, Sendable, Identifiable {
+    public var destination: DestinationKind
+    public var id: String
+    /// Name at the time it was pinned, so pins show before channels load.
+    public var name: String
+
+    public init(destination: DestinationKind, id: String, name: String) {
+        self.destination = destination
+        self.id = id
+        self.name = name
+    }
+}
+
 /// Non-secret preferences, stored as JSON so the MCP server reads the same
 /// values as the app. Secrets live in `SecretStore`.
 public struct RecapSettings: Codable, Hashable, Sendable {
@@ -50,11 +63,45 @@ public struct RecapSettings: Codable, Hashable, Sendable {
     public var discordAvatarURL: String? = nil
     /// Remembered destinations for one-click sharing, most recent first.
     public var recentTargets: [ShareTarget] = []
+    /// Channels/spaces pinned to the top of pickers, in the user's order.
+    public var pinnedChannels: [PinnedChannel] = []
 
     public init() {}
 
     public func directUploadLimit(for kind: DestinationKind) -> Int64 {
         directUploadLimits[kind] ?? RecapSettings().directUploadLimits[kind] ?? 0
+    }
+
+    public func pins(for destination: DestinationKind) -> [PinnedChannel] {
+        pinnedChannels.filter { $0.destination == destination }
+    }
+
+    public func isPinned(_ destination: DestinationKind, _ channelID: String) -> Bool {
+        pinnedChannels.contains { $0.destination == destination && $0.id == channelID }
+    }
+
+    /// Pins at the end of that destination's list, or unpins.
+    public mutating func setPinned(_ pinned: Bool, destination: DestinationKind, channel: ChatChannel) {
+        pinnedChannels.removeAll { $0.destination == destination && $0.id == channel.id }
+        if pinned { pinnedChannels.append(PinnedChannel(destination: destination, id: channel.id, name: channel.name)) }
+    }
+
+    /// Reorders one destination's pins; `offsets`/`destinationIndex` index into `pins(for:)`.
+    public mutating func movePins(for destination: DestinationKind, fromOffsets offsets: IndexSet, toOffset destinationIndex: Int) {
+        var mine = pins(for: destination)
+        let moving = offsets.sorted().map { mine[$0] }
+        let insertAt = destinationIndex - offsets.filter { $0 < destinationIndex }.count
+        for i in offsets.sorted(by: >) { mine.remove(at: i) }
+        mine.insert(contentsOf: moving, at: max(0, min(insertAt, mine.count)))
+        pinnedChannels = pinnedChannels.filter { $0.destination != destination } + mine
+    }
+
+    /// Moves one pin to `index` in that destination's list.
+    public mutating func movePin(_ destination: DestinationKind, _ channelID: String, to index: Int) {
+        let mine = pins(for: destination)
+        guard let from = mine.firstIndex(where: { $0.id == channelID }) else { return }
+        let target = max(0, min(index, mine.count - 1))
+        movePins(for: destination, fromOffsets: IndexSet(integer: from), toOffset: target > from ? target + 1 : target)
     }
 
     public mutating func remember(_ target: ShareTarget) {
@@ -86,6 +133,7 @@ public struct RecapSettings: Codable, Hashable, Sendable {
         discordDisplayName = try? c.decodeIfPresent(String.self, forKey: .discordDisplayName)
         discordAvatarURL = try? c.decodeIfPresent(String.self, forKey: .discordAvatarURL)
         read(.recentTargets, &recentTargets)
+        read(.pinnedChannels, &pinnedChannels)
     }
 }
 

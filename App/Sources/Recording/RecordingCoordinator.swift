@@ -78,11 +78,14 @@ final class RecordingCoordinator {
     // MARK: Camera preview
 
     /// Shows the camera bubble before recording so it can be positioned and styled.
+    /// Shows the camera bubble so it can be positioned and styled before
+    /// recording. It stays up after the menu closes (so it can be dragged to
+    /// another display) until closed with its × or the Camera toggle.
     func showPreview() {
         guard options.cameraEnabled, bubble == nil, let screen = targetScreen else { return }
-        let bubble = CameraBubble(shape: options.shape, size: options.size)
+        let bubble = makeBubble()
         do {
-            try bubble.show(on: screen, cameraID: options.cameraID)
+            try bubble.show(on: screen, at: bubbleOrigin(on: screen), cameraID: options.cameraID)
             self.bubble = bubble
         } catch {
             self.error = error.localizedDescription
@@ -94,9 +97,31 @@ final class RecordingCoordinator {
         if let bubble {
             options.shape = bubble.state.shape
             options.size = bubble.state.size
+            lastBubbleOrigin = bubble.frame?.origin
         }
         bubble?.hide()
         bubble = nil
+    }
+
+    /// Picking a different display brings the camera along to it.
+    func displayChanged() {
+        guard let screen = targetScreen else { return }
+        bubble?.move(to: screen)
+        lastBubbleOrigin = nil
+    }
+
+    /// Where the bubble was last left, if that's on the display being recorded.
+    private var lastBubbleOrigin: NSPoint?
+
+    private func bubbleOrigin(on screen: NSScreen) -> NSPoint? {
+        guard let origin = lastBubbleOrigin, screen.frame.contains(origin) else { return nil }
+        return origin
+    }
+
+    private func makeBubble() -> CameraBubble {
+        let bubble = CameraBubble(shape: options.shape, size: options.size)
+        bubble.onClose = { [weak self] in self?.hidePreview() }
+        return bubble
     }
 
     func updatePreviewStyle() {
@@ -129,12 +154,12 @@ final class RecordingCoordinator {
                   let screen = NSScreen.with(displayID: display.displayID) ?? NSScreen.main
             else { throw CaptureError.noDisplay }
 
-            if options.cameraEnabled {
-                if bubble == nil {
-                    let b = CameraBubble(shape: options.shape, size: options.size)
-                    try b.show(on: screen, cameraID: options.cameraID)
-                    bubble = b
-                }
+            // An existing bubble stays wherever the user put it: in the video
+            // if it's on this display, not if it's on another one.
+            if options.cameraEnabled, bubble == nil {
+                let b = makeBubble()
+                try b.show(on: screen, at: bubbleOrigin(on: screen), cameraID: options.cameraID)
+                bubble = b
             }
 
             let script = options.script.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,6 +268,7 @@ final class RecordingCoordinator {
         if let bubble {
             options.shape = bubble.state.shape
             options.size = bubble.state.size
+            lastBubbleOrigin = bubble.frame?.origin
         }
         bubble?.hide()
         bubble = nil

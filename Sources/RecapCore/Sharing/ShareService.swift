@@ -2,7 +2,9 @@ import Foundation
 
 public struct ShareRequest: Sendable {
     public var recordingID: String
-    public var target: ShareTarget
+    /// Every place to post. Each gets its own message (a new thread unless the
+    /// target names one); a Drive upload, if needed, happens once.
+    public var targets: [ShareTarget]
     public var method: ShareMethod
     /// Overrides for this post only; nil uses the recording's title/summary.
     public var title: String?
@@ -10,21 +12,42 @@ public struct ShareRequest: Sendable {
     public var includeChapters: Bool
 
     public init(
-        recordingID: String, target: ShareTarget, method: ShareMethod = .auto,
+        recordingID: String, targets: [ShareTarget], method: ShareMethod = .auto,
         title: String? = nil, description: String? = nil, includeChapters: Bool = true
     ) {
         self.recordingID = recordingID
-        self.target = target
+        self.targets = targets
         self.method = method
         self.title = title
         self.description = description
         self.includeChapters = includeChapters
     }
+
+    public init(
+        recordingID: String, target: ShareTarget, method: ShareMethod = .auto,
+        title: String? = nil, description: String? = nil, includeChapters: Bool = true
+    ) {
+        self.init(
+            recordingID: recordingID, targets: [target], method: method,
+            title: title, description: description, includeChapters: includeChapters
+        )
+    }
+}
+
+public struct ShareOutcome: Sendable {
+    public struct Failure: Sendable {
+        public var target: ShareTarget
+        public var message: String
+    }
+
+    public var records: [ShareRecord]
+    public var failures: [Failure]
 }
 
 public enum ShareError: Error, LocalizedError {
     case noVideo
     case notConfigured(String)
+    case noTargets
     case tooLargeForDirect(size: Int64, limit: Int64, destination: DestinationKind)
 
     public var errorDescription: String? {
@@ -33,6 +56,8 @@ public enum ShareError: Error, LocalizedError {
             "This recording has no video file to share yet."
         case .notConfigured(let what):
             what
+        case .noTargets:
+            "Choose at least one channel or space."
         case .tooLargeForDirect(let size, let limit, let destination):
             "The video is \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)), over \(destination.displayName)'s \(ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)) upload limit. Share via Google Drive instead."
         }
@@ -98,53 +123,74 @@ public struct ShareService: Sendable {
 
     public enum Progress: Sendable {
         case uploadingToDrive
-        case posting
+        case posting(ShareTarget)
     }
 
+    /// Posts to every target in the request. Failures for individual targets
+    /// are collected rather than stopping the rest; if nothing was posted at
+    /// all, the first error is thrown.
     @discardableResult
-    public func share(_ request: ShareRequest, progress: (@Sendable (Progress) -> Void)? = nil) async throws -> ShareRecord {
+    public func share(_ request: ShareRequest, progress: (@Sendable (Progress) -> Void)? = nil) async throws -> ShareOutcome {
+        guard !request.targets.isEmpty else { throw ShareError.noTargets }
         let recording = try library.load(request.recordingID)
         guard let video = library.shareableVideoURL(for: recording.id) else { throw ShareError.noVideo }
         let size = library.fileSize(video)
-        let destination = request.target.destination
-
-        let method = Self.resolve(request.method, size: size, destination: destination, settings: settings)
-        let limit = settings.directUploadLimit(for: destination)
-        if method == .direct, size > limit {
-            throw ShareError.tooLargeForDirect(size: size, limit: limit, destination: destination)
-        }
 
         let title = request.title ?? recording.title
         let description = request.description ?? recording.summary
         let filename = Self.filename(for: title, ext: video.pathExtension)
+        let duration = recording.editedDuration > 0 ? recording.editedDuration : recording.rawDuration
 
         var driveLink: String?
-        if method == .drive {
-            progress?(.uploadingToDrive)
-            let drive = DriveClient(tokens: googleTokens, transport: transport)
-            let uploaded = try await drive.upload(
-                video, name: filename, description: description, folderID: settings.driveFolderID,
-                access: settings.driveLinkAccess, domain: settings.driveDomain
-            )
-            driveLink = uploaded.webViewLink
+        var records: [ShareRecord] = []
+        var failures: [ShareOutcome.Failure] = []
+        var firstError: Error?
+
+        for target in request.targets {
+            let destination = target.destination
+            do {
+                let method = Self.resolve(request.method, size: size, destination: destination, settings: settings)
+                let limit = settings.directUploadLimit(for: destination)
+                if method == .direct, size > limit {
+                    throw ShareError.tooLargeForDirect(size: size, limit: limit, destination: destination)
+                }
+
+                if method == .drive, driveLink == nil {
+                    progress?(.uploadingToDrive)
+                    let drive = DriveClient(tokens: googleTokens, transport: transport)
+                    driveLink = try await drive.upload(
+                        video, name: filename, description: description, folderID: settings.driveFolderID,
+                        access: settings.driveLinkAccess, domain: settings.driveDomain
+                    ).webViewLink
+                }
+
+                progress?(.posting(target))
+                let link = method == .drive ? driveLink : nil
+                let text = MessageFormatter.text(
+                    destination: destination, title: title, description: description,
+                    chapters: request.includeChapters ? recording.chapters : [],
+                    duration: duration, driveLink: link
+                )
+                let posted = try await post(
+                    text: text, title: title, filename: filename,
+                    attachment: method == .direct ? video : nil, target: target
+                )
+                records.append(ShareRecord(
+                    destination: destination, targetDescription: target.displayName,
+                    permalink: posted.permalink, driveLink: link, method: method
+                ))
+            } catch {
+                firstError = firstError ?? error
+                failures.append(.init(target: target, message: error.localizedDescription))
+            }
         }
 
-        progress?(.posting)
-        let text = MessageFormatter.text(
-            destination: destination, title: title, description: description,
-            chapters: request.includeChapters ? recording.chapters : [],
-            duration: recording.editedDuration > 0 ? recording.editedDuration : recording.rawDuration,
-            driveLink: driveLink
-        )
-        let attachment = method == .direct ? video : nil
-        let posted = try await post(text: text, title: title, filename: filename, attachment: attachment, target: request.target)
-
-        let record = ShareRecord(
-            destination: destination, targetDescription: request.target.displayName,
-            permalink: posted.permalink, driveLink: driveLink, method: method
-        )
-        try library.update(recording.id) { $0.shares.append(record) }
-        return record
+        if !records.isEmpty {
+            try library.update(recording.id) { $0.shares.append(contentsOf: records) }
+        } else if let firstError {
+            throw firstError
+        }
+        return ShareOutcome(records: records, failures: failures)
     }
 
     private func post(text: String, title: String, filename: String, attachment: URL?, target: ShareTarget) async throws -> PostedMessage {
@@ -213,9 +259,48 @@ public struct ShareService: Sendable {
         return result
     }
 
+    /// Resolves several channel names at once (listing spaces only once).
+    /// A thread can only be given together with a single channel.
+    public func resolveTargets(destination: DestinationKind?, channels: [String], thread: String?) async throws -> [ShareTarget] {
+        let names = channels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if names.count > 1, thread != nil {
+            throw ShareError.notConfigured("A thread link can only be used with one channel. Leave it out to start a new thread in each.")
+        }
+        guard !names.isEmpty else { return [try await resolveTarget(destination: destination, channel: nil, thread: thread)] }
+        var cache: [DestinationKind: [ChatChannel]] = [:]
+        var targets: [ShareTarget] = []
+        for name in names {
+            let target = try await resolveTarget(destination: destination, channel: name, thread: thread, cache: &cache)
+            if !targets.contains(target) { targets.append(target) }
+        }
+        return targets
+    }
+
+    public func resolveTarget(destination: DestinationKind?, channel: String?, thread: String?) async throws -> ShareTarget {
+        var cache: [DestinationKind: [ChatChannel]] = [:]
+        return try await resolveTarget(destination: destination, channel: channel, thread: thread, cache: &cache)
+    }
+
+    /// Picks the channel a name refers to: exact name, then pinned channels,
+    /// then a unique partial match. Ambiguous names list the candidates.
+    public static func match(_ query: String, in channels: [ChatChannel], pinned: [PinnedChannel] = [], label: String) throws -> ChatChannel {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if let exact = channels.first(where: { $0.id == q || $0.name.caseInsensitiveCompare(q) == .orderedSame }) { return exact }
+        let pinnedIDs = Set(pinned.map(\.id))
+        let partial = channels.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let pinnedPartial = partial.filter { pinnedIDs.contains($0.id) }
+        if pinnedPartial.count == 1 { return pinnedPartial[0] }
+        if partial.count == 1 { return partial[0] }
+        if partial.isEmpty { throw ShareError.notConfigured("No \(label) matching \"\(q)\".") }
+        let names = partial.prefix(10).map { "\"\($0.name)\"" }.joined(separator: ", ")
+        throw ShareError.notConfigured("\"\(q)\" matches several \(label)s: \(names)\(partial.count > 10 ? ", …" : ""). Use the full name.")
+    }
+
     /// Builds a target from user input: a pasted thread/channel link, or a
     /// channel name/ID plus optional thread link.
-    public func resolveTarget(destination: DestinationKind?, channel: String?, thread: String?) async throws -> ShareTarget {
+    func resolveTarget(
+        destination: DestinationKind?, channel: String?, thread: String?, cache: inout [DestinationKind: [ChatChannel]]
+    ) async throws -> ShareTarget {
         let parsedThread = thread.flatMap(ChatLinkParser.parse)
         let parsedChannel = channel.flatMap(ChatLinkParser.parse)
         guard let kind = destination ?? parsedChannel?.destination ?? parsedThread?.destination ?? onlyConfiguredDestination else {
@@ -231,7 +316,17 @@ public struct ShareService: Sendable {
             }
             guard let channel, !channel.isEmpty else { throw ShareError.notConfigured("Which Slack channel?") }
             let token = try secrets.require(.slackUserToken, hint: "Add a Slack user token in Recap → Settings → Accounts")
-            let resolved = try await SlackClient(token: token, transport: transport).resolveChannel(channel)
+            let slack = SlackClient(token: token, transport: transport)
+            let resolved: ChatChannel
+            if let first = channel.first, "CGD".contains(first), channel == channel.uppercased(), channel.count >= 9 {
+                resolved = ChatChannel(id: channel, name: settings.pins(for: .slack).first { $0.id == channel }?.name ?? channel)
+            } else {
+                if cache[.slack] == nil { cache[.slack] = try await slack.listChannels() }
+                let wanted = channel.hasPrefix("#") ? channel : "#\(channel)"
+                let all = cache[.slack] ?? []
+                resolved = try (all.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame })
+                    ?? Self.match(channel.hasPrefix("#") ? String(channel.dropFirst()) : channel, in: all, pinned: settings.pins(for: .slack), label: "Slack channel")
+            }
             return ShareTarget(destination: .slack, channel: resolved.id, channelName: resolved.name, thread: thread.map(Self.slackThreadTS))
 
         case .googleChat:
@@ -239,11 +334,15 @@ public struct ShareService: Sendable {
                 return ShareTarget(destination: .googleChat, channel: link.channel, thread: parsedThread?.thread ?? link.thread)
             }
             guard let channel, !channel.isEmpty else { throw ShareError.notConfigured("Which Google Chat space?") }
-            if channel.hasPrefix("spaces/") { return ShareTarget(destination: .googleChat, channel: channel, thread: thread) }
-            let spaces = try await GoogleChatClient(tokens: googleTokens, transport: transport).listSpaces()
-            guard let space = spaces.first(where: { $0.name.caseInsensitiveCompare(channel) == .orderedSame }) else {
-                throw ShareError.notConfigured("No Google Chat space named \"\(channel)\".")
+            let pins = settings.pins(for: .googleChat)
+            if channel.hasPrefix("spaces/") {
+                let name = pins.first { $0.id == channel }?.name
+                return ShareTarget(destination: .googleChat, channel: channel, channelName: name, thread: thread)
             }
+            if cache[.googleChat] == nil {
+                cache[.googleChat] = try await GoogleChatClient(tokens: googleTokens, transport: transport).listSpaces()
+            }
+            let space = try Self.match(channel, in: cache[.googleChat] ?? [], pinned: pins, label: "Google Chat space")
             return ShareTarget(destination: .googleChat, channel: space.id, channelName: space.name, thread: thread)
 
         case .discord:

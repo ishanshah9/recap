@@ -19,6 +19,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 
 ## 3. Record
 
+- [ ] With two displays: pick the second display in the menu, and the camera moves there. Drag it back to the first display and record: it's not in the video. Drag it onto the recorded display mid-recording: it appears.
 - [ ] Camera bubble appears bottom-left while the menu is open. Switch Circle / Square / Cutout and S / M / L. Cutout removes the background.
 - [ ] Turn on **Teleprompter**, paste a few sentences, and press **Start recording**.
 - [ ] A 3-2-1 countdown appears. The teleprompter shows under the menu bar and highlights words as you read them aloud.
@@ -38,7 +39,9 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 
 - [ ] Set up Slack (docs/SETUP.md). **Share** → Slack → pick a channel → **Share**. Check that the video appears in Slack.
 - [ ] Paste a Slack message link into "Reply in a thread" and share again. Check that it lands as a thread reply.
-- [ ] Optional: set up Google (Drive + Chat) and Discord the same way. Set the Discord limit to 1 MB in Settings → Sharing to force the Drive route.
+- [ ] Google Chat: **Share** → Google Chat. All your spaces are listed; search for one, click the pin icon on two or three, and drag the pinned ones into your preferred order.
+- [ ] Tick two spaces and click **Share to 2**. Each space gets a new thread with the video.
+- [ ] Optional: set up Discord the same way. Set the Discord limit to 1 MB in Settings → Sharing to force the Drive route.
 
 ## 6. MCP with Claude
 

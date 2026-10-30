@@ -203,21 +203,30 @@ public struct GoogleChatClient: Sendable {
             )
             for s in r["spaces"] as? [[String: Any]] ?? [] {
                 guard let name = s["name"] as? String else { continue }
-                let display = s["displayName"] as? String
-                let type = s["spaceType"] as? String
-                spaces.append(ChatChannel(
-                    id: name,
-                    name: display?.isEmpty == false ? display! : (type == "DIRECT_MESSAGE" ? "Direct message" : name),
-                    isPrivate: type != "SPACE"
-                ))
+                let display = (s["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let kind: String
+                switch s["spaceType"] as? String {
+                case "SPACE": kind = "Space"
+                case "GROUP_CHAT": kind = "Group chat"
+                case "DIRECT_MESSAGE": kind = "Direct message"
+                default: kind = (s["type"] as? String) == "DM" ? "Direct message" : "Space"
+                }
+                spaces.append(ChatChannel(id: name, name: display ?? "\(kind) \(name.dropFirst("spaces/".count))", isPrivate: kind != "Space", kind: kind))
             }
             pageToken = r["nextPageToken"] as? String
             if pageToken?.isEmpty == true { pageToken = nil }
         } while pageToken != nil
-        return spaces
+        // Named spaces first, then group chats and DMs, each alphabetical.
+        let order = ["Space": 0, "Group chat": 1, "Direct message": 2]
+        return spaces.sorted {
+            let (a, b) = (order[$0.kind ?? ""] ?? 3, order[$1.kind ?? ""] ?? 3)
+            return a != b ? a < b : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
     }
 
-    /// Posts a message, optionally replying in `thread` and attaching `file`.
+    /// Posts a message with an optional attachment. Replies in `thread` when
+    /// given; otherwise starts a new thread (a unique thread key guarantees
+    /// that, including in spaces that use in-line threading).
     public func post(space: String, thread: String?, text: String, attachment file: URL?) async throws -> PostedMessage {
         let token = try await tokens.accessToken()
         var message: [String: Any] = ["text": text]
@@ -228,10 +237,8 @@ public struct GoogleChatClient: Sendable {
         }
 
         var c = URLComponents(string: "https://chat.googleapis.com/v1/\(space)/messages")!
-        if let thread {
-            message["thread"] = ["name": thread]
-            c.queryItems = [.init(name: "messageReplyOption", value: "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")]
-        }
+        message["thread"] = thread.map { ["name": $0] } ?? ["threadKey": "recap-\(UUID().uuidString.lowercased())"]
+        c.queryItems = [.init(name: "messageReplyOption", value: "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")]
         var req = URLRequest(url: c.url!, method: "POST", headers: ["Authorization": "Bearer \(token)"])
         try req.setJSONBody(message)
         let r = try await transport.json(req, service: "Google Chat")

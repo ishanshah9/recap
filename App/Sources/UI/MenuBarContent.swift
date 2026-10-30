@@ -42,6 +42,8 @@ struct MenuBarContent: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    Text("Drag the camera to any screen. It's only in the video while it's on the screen being recorded.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
 
                 Picker("Microphone", selection: $recorder.options.microphoneID) {
@@ -99,7 +101,7 @@ struct MenuBarContent: View {
             if displays.isEmpty { recorder.error = CaptureError.permissionDenied.localizedDescription }
             recorder.showPreview()
         }
-        .onDisappear { recorder.hidePreview() }
+        .onChange(of: recorder.options.displayID) { recorder.displayChanged() }
         .onChange(of: recorder.options.shape) { recorder.updatePreviewStyle() }
         .onChange(of: recorder.options.size) { recorder.updatePreviewStyle() }
         .onChange(of: recorder.options.cameraEnabled) { _, on in on ? recorder.showPreview() : recorder.hidePreview() }

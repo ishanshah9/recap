@@ -7,11 +7,14 @@ public struct ChatChannel: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var isPrivate: Bool
+    /// What kind of conversation this is, e.g. "Space", "Group chat", "Direct message".
+    public var kind: String?
 
-    public init(id: String, name: String, isPrivate: Bool = false) {
+    public init(id: String, name: String, isPrivate: Bool = false, kind: String? = nil) {
         self.id = id
         self.name = name
         self.isPrivate = isPrivate
+        self.kind = kind
     }
 }
 
