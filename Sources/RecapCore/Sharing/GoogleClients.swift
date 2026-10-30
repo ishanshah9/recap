@@ -180,7 +180,41 @@ public struct DriveClient: Sendable {
 
 // MARK: - Google Chat
 
+public enum GoogleChatSetupError: Error, LocalizedError, Equatable {
+    case chatAppNotConfigured
+    case apiDisabled
+
+    public static let configurationURL = "https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat"
+
+    public var errorDescription: String? {
+        switch self {
+        case .chatAppNotConfigured:
+            """
+            Google Chat needs a one-time setup in your Google Cloud project: open \(Self.configurationURL), \
+            fill in App name, Avatar URL and Description, turn off "Interactive features", and click Save. \
+            Then try again (it can take a minute to apply). See docs/SETUP.md → Google.
+            """
+        case .apiDisabled:
+            "The Google Chat API is turned off in your Google Cloud project. Enable it at https://console.cloud.google.com/apis/library/chat.googleapis.com and try again."
+        }
+    }
+}
+
 public struct GoogleChatClient: Sendable {
+    /// Turns Google's setup errors (Chat app not configured, API disabled)
+    /// into instructions instead of raw JSON.
+    static func explainingSetupErrors<T>(_ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch HTTPError.status(let code, _, let responseBody) {
+            if code == 404, responseBody.contains("Chat app not found") { throw GoogleChatSetupError.chatAppNotConfigured }
+            if code == 403, responseBody.contains("SERVICE_DISABLED") || responseBody.contains("has not been used in project") {
+                throw GoogleChatSetupError.apiDisabled
+            }
+            throw HTTPError.status(code, service: "Google Chat", body: responseBody)
+        }
+    }
+
     let tokens: GoogleTokenProvider
     let transport: HTTPTransport
 
@@ -197,10 +231,12 @@ public struct GoogleChatClient: Sendable {
             var c = URLComponents(string: "https://chat.googleapis.com/v1/spaces")!
             c.queryItems = [.init(name: "pageSize", value: "1000")]
             if let pageToken { c.queryItems?.append(.init(name: "pageToken", value: pageToken)) }
-            let r = try await transport.json(
-                URLRequest(url: c.url!, method: "GET", headers: ["Authorization": "Bearer \(token)"]),
-                service: "Google Chat"
-            )
+            let r = try await Self.explainingSetupErrors {
+                try await transport.json(
+                    URLRequest(url: c.url!, method: "GET", headers: ["Authorization": "Bearer \(token)"]),
+                    service: "Google Chat"
+                )
+            }
             for s in r["spaces"] as? [[String: Any]] ?? [] {
                 guard let name = s["name"] as? String else { continue }
                 let display = (s["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -241,7 +277,7 @@ public struct GoogleChatClient: Sendable {
         c.queryItems = [.init(name: "messageReplyOption", value: "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")]
         var req = URLRequest(url: c.url!, method: "POST", headers: ["Authorization": "Bearer \(token)"])
         try req.setJSONBody(message)
-        let r = try await transport.json(req, service: "Google Chat")
+        let r = try await Self.explainingSetupErrors { try await transport.json(req, service: "Google Chat") }
         return PostedMessage(permalink: Self.permalink(messageName: r["name"] as? String, thread: (r["thread"] as? [String: Any])?["name"] as? String))
     }
 
@@ -258,7 +294,9 @@ public struct GoogleChatClient: Sendable {
             headers: ["Authorization": "Bearer \(token)", "Content-Type": body.contentType]
         )
         req.timeoutInterval = 3600
-        let r = try await transport.uploadJSON(req, file: body.url, service: "Google Chat upload")
+        let r = try await Self.explainingSetupErrors {
+            try await transport.uploadJSON(req, file: body.url, service: "Google Chat upload")
+        }
         guard let ref = r["attachmentDataRef"] as? [String: Any] else {
             throw HTTPError.invalidResponse(service: "Google Chat upload", detail: "no attachmentDataRef")
         }

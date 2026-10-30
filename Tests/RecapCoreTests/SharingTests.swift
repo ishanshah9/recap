@@ -489,3 +489,23 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         #expect(SettingsStore(url: url).load().pinnedChannels == s.pinnedChannels)
     }
 }
+
+@Suite struct GoogleChatSetupErrorTests {
+    @Test func chatAppNotFoundBecomesInstructions() async throws {
+        let library = try tempLibrary()
+        let rec = try makeRecording(in: library, size: 100)
+        let http = MockTransport()
+        http.on("oauth2.googleapis.com/token", json: ["access_token": "ya29.x", "expires_in": 3600])
+        http.on("attachments:upload", status: 404, json: ["error": [
+            "code": 404, "status": "NOT_FOUND",
+            "message": "Google Chat app not found. To create a Chat app, you must turn on the Chat API and configure the app in the Google Cloud console.",
+        ]])
+        let service = ShareService(
+            library: library, settings: RecapSettings(),
+            secrets: MemorySecretStore([.googleRefreshToken: "r", .googleClientID: "c"]), transport: http
+        )
+        await #expect(throws: GoogleChatSetupError.chatAppNotConfigured) {
+            try await service.share(ShareRequest(recordingID: rec.id, target: ShareTarget(destination: .googleChat, channel: "spaces/A")))
+        }
+    }
+}
