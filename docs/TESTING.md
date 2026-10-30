@@ -6,14 +6,14 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 
 1. Unzip `recap.zip`, then `cd recap` in Terminal.
 2. Run `swift test`. You should see 29 tests pass.
-3. Run `./scripts/bootstrap.sh`, then `open App/Recap.xcodeproj`.
+3. Run `./scripts/bootstrap.sh`, then `open Recap.xcodeproj`.
 4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
 5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
 6. Choose the **Recap** scheme and **My Mac**, then press ⌘R.
 
 ## 2. Permissions (first launch)
 
-1. A record icon appears in the menu bar; there's no Dock icon. Click it.
+1. A record icon appears in the menu bar. Click it.
 2. Allow Camera and Microphone when asked.
 3. Screen Recording: **System Settings → Privacy & Security → Screen & System Audio Recording** → enable Recap. Then quit (⌘Q from Xcode's Stop button) and run again.
 

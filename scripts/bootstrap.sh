@@ -1,5 +1,5 @@
 #!/bin/bash
-# Generates App/Recap.xcodeproj from project.yml.
+# Generates Recap.xcodeproj from project.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,7 +8,9 @@ if ! command -v xcodegen >/dev/null; then
   exit 1
 fi
 
-# The project goes in App/ so it doesn't sit in the same folder as Package.swift,
-# which Xcode would otherwise also open as a package.
-xcodegen generate --spec project.yml --project App
-echo "Open App/Recap.xcodeproj"
+# Remove the project from older versions of this script, which was generated
+# in App/ and couldn't find its packages.
+rm -rf App/Recap.xcodeproj
+
+xcodegen generate --spec project.yml
+echo "Done. Now run: open Recap.xcodeproj"

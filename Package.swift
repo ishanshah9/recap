@@ -1,9 +1,9 @@
-// swift-tools-version:6.1
+// swift-tools-version:6.0
 import PackageDescription
 
 // RecapCore and recap-mcp are plain SwiftPM so they build and test on any
-// platform (CI, Linux). The macOS app lives in App/ and is generated with
-// XcodeGen (see project.yml); it depends on this package.
+// platform (CI, Linux). The macOS app is generated with XcodeGen from
+// project.yml, which compiles the same Sources/ directories.
 let package = Package(
     name: "Recap",
     platforms: [.macOS(.v15)],

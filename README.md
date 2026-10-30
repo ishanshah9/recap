@@ -18,7 +18,7 @@ A Mac screen recorder like Loom, with a hidden teleprompter, a camera bubble (ci
 ```
 
 ```bash
-open App/Recap.xcodeproj
+open Recap.xcodeproj
 ```
 
 In Xcode, set your team under **Signing & Capabilities** for both targets (or set `DEVELOPMENT_TEAM` in `project.yml` and re-run the bootstrap script), then run the **Recap** scheme.
@@ -48,7 +48,7 @@ Sources/RecapCore/       models, editing (EDL, filler detection), teleprompter a
 Sources/recap-mcp/       MCP server (stdio)
 Tests/RecapCoreTests/    unit tests with a mock HTTP transport
 App/Sources/             macOS app: capture, camera bubble, teleprompter, pipeline, UI
-project.yml              XcodeGen spec for the app (embeds recap-mcp in the bundle)
+project.yml              XcodeGen spec: RecapCore library, the app, and the bundled recap-mcp tool
 ```
 
 Recordings live in `~/Movies/Recap/<id>/` as `raw.mov`, `final.mp4`, `thumbnail.jpg` and `recording.json`. Settings are in `~/Library/Application Support/Recap/settings.json`, and tokens are in the Keychain.

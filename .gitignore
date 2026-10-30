@@ -6,3 +6,4 @@ DerivedData/
 App/Info.plist
 App/Recap.entitlements
 .DS_Store
+*.zip
