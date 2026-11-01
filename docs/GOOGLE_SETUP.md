@@ -158,6 +158,7 @@ When does Drive get used? With **Auto**, videos up to **200 MB** are attached di
 | **Error 400: redirect_uri_mismatch** or **invalid_request** with the built-in sign-in | The client isn't the **iOS** type, or its bundle ID isn't `app.recap.Recap` | Create an **iOS** client with that bundle ID (step 5) |
 | **Error 400: redirect_uri_mismatch** with your own client | Client type is "Web application" | Use a **Desktop app** client under Advanced |
 | **Error 401: invalid_client** | Client ID (or, under Advanced, the secret) mistyped, or the client was deleted | Re-copy from **Clients**; check for spaces at the ends |
+| **Error 403: org_internal**, "can only be used within its organization" | The Cloud project is **Internal** and belongs to a different organization than the account signing in | Create the project under the organization of the account you sign in with, i.e. the company whose Chat spaces you post to, and put the new Client ID in `Config/Google.xcconfig`. Or switch **Audience** to **External** and add the account as a test user (see *Using Recap outside the project's organization*). |
 | **Error 403: access_denied**, "has not completed the Google verification process" | External + Testing, and you're not a test user | Add yourself under **Audience → Test users**, or switch to **Internal** |
 | **Access blocked: admin_policy_enforced** / "has not been granted access" | Your Workspace admin restricts third-party apps | Admin: **Admin console → Security → Access and data control → API controls → Manage third-party app access → Configure new app**, search for the client ID, set **Trusted** |
 | Sign-in works, then a week later **invalid_grant / Token has been expired or revoked** | External + Testing tokens expire after 7 days, or access was revoked | Click **Sign in again**; switch the app to **Internal** to stop the weekly expiry |
@@ -166,6 +167,17 @@ When does Drive get used? With **Auto**, videos up to **200 MB** are attached di
 | **Sharing outside of the domain is not allowed** | Admin blocks public links | Use **Anyone in my organization** |
 | A space is missing from the list | You aren't a member, or it's a DM | Join the space; tick **Show DMs** for direct messages; click ↻ to reload |
 | Posting works for you but not a teammate | They haven't signed in, or (External) aren't a test user | They sign in from their own Recap; add them as a test user if External |
+
+### Using Recap outside the project's organization
+An **Internal** app only accepts accounts from the organization that owns the Cloud project. There are two ways to use other accounts:
+
+1. **Move the project to your company (recommended).** Sign in to the Cloud console with your company account, check that the project picker shows your company's organization, and repeat steps 1–5 there. Then update `Config/Google.xcconfig` and rebuild. This keeps the Chat app, the consent screen and the Chat spaces in the same Workspace, which is the setup Google Chat supports most simply.
+2. **Make the app External.** Go to **Google Auth Platform → Audience → Make external**, keep **Testing**, and under **Test users** add each account, for example `you@othercompany.com`. Limits:
+   - Sign-ins expire every 7 days.
+   - The other company's admin may have to mark Recap as trusted (see `admin_policy_enforced` above).
+   - At most 100 test users.
+   - More than that, or no warning screen, needs **Publish app** plus Google's verification of the Chat scopes.
+   - Google may not allow posting to another company's Chat spaces from your project's Chat app. If posts fail after sign-in works, use option 1.
 
 ### What each piece is, in one line
 - **Project:** the container for everything below.
