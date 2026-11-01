@@ -40,19 +40,7 @@ Each teammate installs the app for themselves, because each person gets their ow
 
 ## Google: Drive links and Google Chat
 
-1. In <https://console.cloud.google.com>, create a project or pick an existing one.
-2. **APIs & Services → Library:** enable the **Google Drive API** and the **Google Chat API**.
-3. **Configure the Chat app.** Google requires this even when posting as yourself; without it, sharing fails with "Google Chat app not found".
-   1. Open <https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat> with your project selected at the top. This is **APIs & Services → Google Chat API → Configuration**.
-   2. **App name:** `Recap`
-   3. **Avatar URL:** any public HTTPS image, for example `https://developers.google.com/chat/images/quickstart-app-avatar.png`
-   4. **Description:** `Shares screen recordings`
-   5. **Interactive features:** turn **off**. Recap only posts as you, so no endpoint is needed.
-   6. Leave **Visibility** empty, and click **Save**. Changes can take a minute or two to apply.
-4. **OAuth consent screen:** choose Internal (Workspace) or External in testing mode, then add the scopes `drive.file`, `chat.messages.create`, `chat.spaces.readonly`, `openid` and `email`.
-5. **Credentials → Create credentials → OAuth client ID → Desktop app.** Copy the client ID and secret.
-6. In Recap: **Settings → Accounts → Google**, paste both, then click **Sign in with Google**. A browser tab opens, and you return to Recap when you're done.
-7. **Settings → Sharing:** set your Workspace domain if you want "anyone in my organization" Drive links. Optionally add a Drive folder ID.
+Follow **[GOOGLE_SETUP.md](GOOGLE_SETUP.md)**. It covers the Cloud project, enabling the APIs, OAuth consent (Internal vs External), the five scopes, the Chat app configuration, the Desktop OAuth client, signing in, Drive link settings, and a troubleshooting table.
 
 ## Discord
 

@@ -14,6 +14,8 @@ struct RecordingOptions: Codable, Equatable {
     var captureSystemAudio = true
     var teleprompterEnabled = false
     var script = ""
+    /// The last area picked with "Part of screen", offered again next time.
+    var lastRegion: CaptureRegion?
 
     static let key = "recordingOptions"
 
@@ -47,6 +49,16 @@ final class RecordingCoordinator {
     var error: String?
 
     var isRecording: Bool { phase != .idle }
+
+    /// Area for the next recording; nil records the whole screen (the
+    /// default). It resets to the whole screen after each recording.
+    private(set) var region: CaptureRegion?
+    private let regionSelector = RegionSelector()
+    private let regionOutline = RegionOutline()
+
+    /// Whether the camera preview is showing. The camera only turns on when
+    /// asked (See Camera) or when a recording starts.
+    var isShowingCamera: Bool { bubble != nil }
 
     private var engine: ScreenCaptureEngine?
     private var bubble: CameraBubble?
@@ -103,11 +115,56 @@ final class RecordingCoordinator {
         bubble = nil
     }
 
-    /// Picking a different display brings the camera along to it.
+    func toggleCameraPreview() {
+        if isShowingCamera { hidePreview() } else { showPreview() }
+    }
+
+    /// Picking a different display brings the camera along to it, and drops
+    /// an area chosen on the old display.
     func displayChanged() {
         guard let screen = targetScreen else { return }
         bubble?.move(to: screen)
         lastBubbleOrigin = nil
+        if let region, region.displayID != targetDisplayID { useFullScreen() }
+    }
+
+    // MARK: Area
+
+    private var targetDisplayID: CGDirectDisplayID? {
+        options.displayID ?? targetScreen?.displayID
+    }
+
+    /// Lets the user drag out part of the screen to record. Cancelling keeps
+    /// whatever was chosen before.
+    func selectArea() {
+        guard phase == .idle, let screen = targetScreen, let displayID = targetDisplayID else { return }
+        regionOutline.hide()
+        regionSelector.begin(on: screen, displayID: displayID, previous: region ?? options.lastRegion) { [weak self] picked in
+            guard let self else { return }
+            if let picked {
+                self.region = picked
+                self.options.lastRegion = picked
+            }
+            self.showRegionOutline(recording: false)
+        }
+    }
+
+    func useFullScreen() {
+        region = nil
+        regionOutline.hide()
+    }
+
+    private func showRegionOutline(recording: Bool) {
+        guard let region, let screen = NSScreen.with(displayID: region.displayID) else {
+            regionOutline.hide()
+            return
+        }
+        regionOutline.show(
+            region, on: screen, recording: recording,
+            onRecord: { [weak self] in Task { await self?.start() } },
+            onChange: { [weak self] in self?.selectArea() },
+            onClear: { [weak self] in self?.useFullScreen() }
+        )
     }
 
     /// Where the bubble was last left, if that's on the display being recorded.
@@ -197,11 +254,16 @@ final class RecordingCoordinator {
                 Task { await self?.stop() }
             }
             let micID = options.microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
+            // Only the chosen area is recorded; the camera shows up in the
+            // video only while it's inside that area.
+            let area = region?.displayID == display.displayID ? region?.rect : nil
             try await engine.start(.init(
                 display: display, excludedApp: ourApp, exceptWindows: bubbleWindows,
-                microphoneID: micID, captureSystemAudio: options.captureSystemAudio
+                microphoneID: micID, captureSystemAudio: options.captureSystemAudio,
+                sourceRect: area
             ), to: AppModel.shared.library.rawVideoURL(for: recording.id))
             self.engine = engine
+            if area != nil { showRegionOutline(recording: true) }
 
             speech?.start()
             bubble?.setRecording(true)
@@ -274,6 +336,8 @@ final class RecordingCoordinator {
         bubble = nil
         controlBar?.orderOut(nil)
         controlBar = nil
+        // Back to the default: the next recording is full screen.
+        useFullScreen()
         countdownPanel?.orderOut(nil)
         countdownPanel = nil
         engine = nil

@@ -59,6 +59,6 @@ public struct DiscordClient: Sendable {
         guard let id = r["id"] as? String, let channel = r["channel_id"] as? String, let guild = info?.guildID else {
             return PostedMessage(permalink: nil)
         }
-        return PostedMessage(permalink: "https://discord.com/channels/\(guild)/\(channel)/\(id)")
+        return PostedMessage(permalink: "https://discord.com/channels/\(guild)/\(channel)/\(id)", ref: id)
     }
 }

@@ -120,8 +120,8 @@ let tools: [Tool] = [
         name: "share_recording",
         description: """
         Post a recording to Slack, Google Chat or Discord as the user, with its title and description. \
-        Each channel gets a new thread containing the video, unless `thread` names an existing thread \
-        to reply in. Small videos are uploaded into the chat; videos over the destination's limit go \
+        Each channel gets a new thread: the bold title opens it, and the video and the description are \
+        posted as replies inside it. If `thread` names an existing thread, all three go into that thread. Small videos are uploaded into the chat; videos over the destination's limit go \
         to Google Drive once and every post links to it (method "auto").
         """,
         inputSchema: schema([

@@ -112,12 +112,18 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
 }
 
 @Suite struct MessageFormatterTests {
-    @Test func slackAndDiscordMarkup() {
+    @Test func threadIsBoldTitleThenVideoThenDetails() {
         let chapters = [Chapter(start: 0, title: "Intro"), Chapter(start: 65, title: "Demo")]
-        let slack = MessageFormatter.text(destination: .slack, title: "T", description: "D", chapters: chapters, duration: 125, driveLink: "https://drive/x")
-        #expect(slack == "🎬 *T* · 2:05\n\nD\n\n*Chapters*\n0:00  Intro\n1:05  Demo\n\n▶️ <https://drive/x|Watch on Google Drive>")
-        let discord = MessageFormatter.text(destination: .discord, title: "T", description: "", chapters: [], duration: 5, driveLink: "https://drive/x")
-        #expect(discord == "🎬 **T** · 0:05\n\n▶️ [Watch on Google Drive](https://drive/x)")
+        let slack = MessageFormatter.thread(destination: .slack, title: "Billing *fix*", description: "D", chapters: chapters, duration: 125, driveLink: "https://drive/x")
+        #expect(slack.title == "*Billing fix*")
+        #expect(slack.video == "▶️ <https://drive/x|Watch on Google Drive> · 2:05")
+        #expect(slack.details == "D\n\n*Chapters*\n0:00  Intro\n1:05  Demo")
+
+        let discord = MessageFormatter.thread(destination: .discord, title: "T", description: " ", chapters: [], duration: 5, driveLink: nil)
+        #expect(discord.title == "**T**")
+        #expect(discord.video == "🎬 Video · 0:05")
+        #expect(discord.details == nil)
+        #expect(discord.all.count == 2)
     }
 }
 
@@ -130,36 +136,49 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         #expect(ShareService.resolve(.direct, size: 5_000_000_000, destination: .slack, settings: s) == .direct)
     }
 
-    @Test func slackDirectUploadIntoThread() async throws {
+    @Test func slackNewThreadWithTitleVideoAndDescription() async throws {
         let library = try tempLibrary()
         let rec = try makeRecording(in: library, size: 1234)
         let http = MockTransport()
+        http.on("chat.postMessage", json: ["ok": true, "ts": "1700000000.000100", "channel": "C024BE91L"])
+        http.on("chat.getPermalink", json: ["ok": true, "permalink": "https://acme.slack.com/archives/C024BE91L/p1700000000000100"])
         http.on("files.getUploadURLExternal", json: ["ok": true, "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F123"])
         http.on("files.slack.com/upload", json: [:])
-        http.on("files.completeUploadExternal", json: ["ok": true, "files": [["id": "F123", "permalink": "https://acme.slack.com/files/F123"]]])
+        http.on("files.completeUploadExternal", json: ["ok": true, "files": [["id": "F123"]]])
+        http.on("chat.postMessage", json: ["ok": true, "ts": "1700000000.000300", "channel": "C024BE91L"])
+        http.on("chat.getPermalink", json: ["ok": true, "permalink": "x"])
 
         let service = ShareService(
             library: library, settings: RecapSettings(),
             secrets: MemorySecretStore([.slackUserToken: "xoxp-test"]), transport: http
         )
-        let target = ShareTarget(destination: .slack, channel: "C024BE91L", channelName: "#eng", thread: "1700000000.123456")
+        let target = ShareTarget(destination: .slack, channel: "C024BE91L", channelName: "#eng")
         let record = try await service.share(ShareRequest(recordingID: rec.id, target: target, title: "Custom title")).records[0]
 
         #expect(record.method == .direct)
-        #expect(record.permalink == "https://acme.slack.com/files/F123")
-        #expect(http.sent.count == 3)
+        #expect(record.permalink == "https://acme.slack.com/archives/C024BE91L/p1700000000000100")
+        let urls = http.sent.map { $0.request.url!.lastPathComponent }
+        #expect(urls == ["chat.postMessage", "chat.getPermalink", "files.getUploadURLExternal", "abc", "files.completeUploadExternal", "chat.postMessage", "chat.getPermalink"])
+
+        // 1. The thread opens with the bold title only.
+        let first = http.json(0)
+        #expect(first["text"] as? String == "*Custom title*")
+        #expect(first["thread_ts"] == nil)
+        // 2. The video is uploaded as a reply.
         #expect(http.sent[0].request.value(forHTTPHeaderField: "Authorization") == "Bearer xoxp-test")
-        #expect(http.form(0)["length"] == "1234")
-        #expect(http.form(0)["filename"] == "Custom title.mp4")
-        #expect(http.sent[1].body.count == 1234)
-        let complete = http.json(2)
-        #expect(complete["thread_ts"] as? String == "1700000000.123456")
-        #expect(complete["channel_id"] as? String == "C024BE91L")
-        #expect((complete["initial_comment"] as? String)?.hasPrefix("🎬 *Custom title* · 1:15") == true)
+        #expect(http.form(2)["filename"] == "Custom title.mp4")
+        #expect(http.sent[3].body.count == 1234)
+        let complete = http.json(4)
+        #expect(complete["thread_ts"] as? String == "1700000000.000100")
+        #expect(complete["initial_comment"] as? String == "🎬 Video · 1:15")
+        // 3. The description is a reply too, not part of the title.
+        let details = http.json(5)
+        #expect(details["thread_ts"] as? String == "1700000000.000100")
+        #expect((details["text"] as? String)?.hasPrefix("I walk through the new onboarding flow.") == true)
 
         let saved = try library.load(rec.id)
         #expect(saved.shares.count == 1)
-        #expect(saved.shares[0].targetDescription == "Slack #eng (thread)")
+        #expect(saved.shares[0].targetDescription == "Slack #eng")
     }
 
     @Test func largeDiscordVideoGoesThroughDrive() async throws {
@@ -177,9 +196,11 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         http.on("upload/drive/v3/files", headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?upload_id=S1"], json: [:])
         http.on("upload_id=S1", json: ["id": "D1", "webViewLink": "https://drive.google.com/file/d/D1/view"])
         http.on("files/D1/permissions", json: ["id": "p"])
-        http.on("discord.com/api/webhooks/1/tok?wait=true&thread_id=999", json: ["id": "M1", "channel_id": "999"])
         http.on("discord.com/api/webhooks/1/tok", json: ["channel_id": "500", "guild_id": "G1"])  // thread check
-        http.on("discord.com/api/webhooks/1/tok", json: ["channel_id": "500", "guild_id": "G1"])  // permalink
+        for id in ["M1", "M2", "M3"] {
+            http.on("discord.com/api/webhooks/1/tok?wait=true&thread_id=999", json: ["id": id, "channel_id": "999"])
+            http.on("discord.com/api/webhooks/1/tok", json: ["channel_id": "500", "guild_id": "G1"])  // permalink
+        }
 
         let secrets = MemorySecretStore([
             .googleRefreshToken: "1//r", .googleClientID: "cid",
@@ -196,11 +217,14 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         let permission = http.sent.firstIndex { $0.request.url!.absoluteString.contains("permissions") }!
         #expect(http.json(permission)["domain"] as? String == "acme.com")
 
-        let post = http.sent.first { $0.request.url!.absoluteString.contains("wait=true") }!
-        let body = String(decoding: post.body, as: UTF8.self)
-        #expect(body.contains(#""username":"Ishan""#))
-        #expect(body.contains("Watch on Google Drive](https://drive.google.com/file/d/D1/view)"))
-        #expect(!body.contains("files[0]"))  // link only, no attachment
+        let posts = http.sent.filter { $0.request.url!.absoluteString.contains("wait=true") }
+            .map { String(decoding: $0.body, as: UTF8.self) }
+        #expect(posts.count == 3)
+        #expect(posts.allSatisfy { $0.contains(#""username":"Ishan""#) })
+        #expect(posts[0].contains(#""content":"**Onboarding flow walkthrough**""#))
+        #expect(posts[1].contains("Watch on Google Drive](https://drive.google.com/file/d/D1/view)"))
+        #expect(!posts[1].contains("files[0]"))  // link only, no attachment
+        #expect(posts[2].contains("I walk through the new onboarding flow."))
     }
 
     @Test func directOverLimitIsRejected() async throws {
@@ -216,13 +240,15 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         }
     }
 
-    @Test func googleChatReplyWithAttachment() async throws {
+    @Test func googleChatReplyInExistingThread() async throws {
         let library = try tempLibrary()
         let rec = try makeRecording(in: library, size: 500)
         let http = MockTransport()
         http.on("oauth2.googleapis.com/token", json: ["access_token": "ya29.x", "expires_in": 3600])
         http.on("attachments:upload", json: ["attachmentDataRef": ["resourceName": "R1"]])
-        http.on("spaces/AAA/messages", json: ["name": "spaces/AAA/messages/M1", "thread": ["name": "spaces/AAA/threads/T1"]])
+        for m in ["M1", "M2", "M3"] {
+            http.on("spaces/AAA/messages", json: ["name": "spaces/AAA/messages/\(m)", "thread": ["name": "spaces/AAA/threads/T1"]])
+        }
         let service = ShareService(
             library: library, settings: RecapSettings(),
             secrets: MemorySecretStore([.googleRefreshToken: "r", .googleClientID: "c"]), transport: http
@@ -231,11 +257,14 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         let record = try await service.share(ShareRequest(recordingID: rec.id, target: target)).records[0]
         #expect(record.permalink == "https://chat.google.com/room/AAA/T1")
 
-        let post = http.sent.last!
-        #expect(post.request.url!.absoluteString.contains("messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"))
-        let body = http.json(http.sent.count - 1)
-        #expect((body["thread"] as? [String: Any])?["name"] as? String == "spaces/AAA/threads/T1")
-        #expect(((body["attachment"] as? [[String: Any]])?.first?["attachmentDataRef"] as? [String: Any])?["resourceName"] as? String == "R1")
+        let posts = http.sent.indices.filter { http.sent[$0].request.url!.path.hasSuffix("/messages") }
+        #expect(posts.count == 3)
+        for i in posts {
+            #expect((http.json(i)["thread"] as? [String: Any])?["name"] as? String == "spaces/AAA/threads/T1")
+        }
+        #expect(http.json(posts[0])["text"] as? String == "*Onboarding flow walkthrough*")
+        #expect(((http.json(posts[1])["attachment"] as? [[String: Any]])?.first?["attachmentDataRef"] as? [String: Any])?["resourceName"] as? String == "R1")
+        #expect((http.json(posts[2])["text"] as? String)?.hasPrefix("I walk through") == true)
     }
 
     @Test func infersTheOnlyConfiguredDestination() async throws {
@@ -416,8 +445,10 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         http.on("upload/drive/v3/files", headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?upload_id=S1"], json: [:])
         http.on("upload_id=S1", json: ["id": "D1", "webViewLink": "https://drive.google.com/file/d/D1/view"])
         http.on("files/D1/permissions", json: [:])
-        http.on("spaces/ENG/messages", json: ["name": "spaces/ENG/messages/M1", "thread": ["name": "spaces/ENG/threads/T1"]])
-        http.on("spaces/DES/messages", json: ["name": "spaces/DES/messages/M2", "thread": ["name": "spaces/DES/threads/T2"]])
+        for _ in 0..<3 {
+            http.on("spaces/ENG/messages", json: ["name": "spaces/ENG/messages/M1", "thread": ["name": "spaces/ENG/threads/T1"]])
+            http.on("spaces/DES/messages", json: ["name": "spaces/DES/messages/M2", "thread": ["name": "spaces/DES/threads/T2"]])
+        }
 
         let targets = try await service.resolveTargets(destination: .googleChat, channels: ["Engineering", "design"], thread: nil)
         #expect(targets.map(\.channel) == ["spaces/ENG", "spaces/DES"])
@@ -427,15 +458,23 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         #expect(outcome.records.map(\.permalink) == ["https://chat.google.com/room/ENG/T1", "https://chat.google.com/room/DES/T2"])
         #expect(http.sent.filter { $0.request.url!.absoluteString.contains("uploadType=resumable") }.count == 1)
 
-        let posts = http.sent.enumerated().filter { $0.element.request.url!.path.hasSuffix("/messages") }
-        #expect(posts.count == 2)
-        for (i, post) in posts {
-            let thread = http.json(i)["thread"] as? [String: Any]
-            #expect((thread?["threadKey"] as? String)?.hasPrefix("recap-") == true)
-            #expect(post.request.url!.absoluteString.contains("messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"))
+        let posts = http.sent.indices.filter { http.sent[$0].request.url!.path.hasSuffix("/messages") }
+        #expect(posts.count == 6)
+        for space in ["ENG", "DES"] {
+            let mine = posts.filter { http.sent[$0].request.url!.path.contains("spaces/\(space)/") }
+            #expect(mine.count == 3)
+            // The bold title starts a new thread…
+            let opener = http.json(mine[0])
+            #expect(((opener["thread"] as? [String: Any])?["threadKey"] as? String)?.hasPrefix("recap-") == true)
+            #expect(opener["text"] as? String == "*Onboarding flow walkthrough*")
+            // …and the video link and description reply inside it.
+            let thread = space == "ENG" ? "spaces/ENG/threads/T1" : "spaces/DES/threads/T2"
+            for i in mine.dropFirst() {
+                #expect((http.json(i)["thread"] as? [String: Any])?["name"] as? String == thread)
+            }
+            #expect((http.json(mine[1])["text"] as? String)?.contains("Watch on Google Drive") == true)
+            #expect((http.json(mine[2])["text"] as? String)?.hasPrefix("I walk through") == true)
         }
-        let keys = posts.map { (http.json($0.offset)["thread"] as? [String: Any])?["threadKey"] as? String }
-        #expect(Set(keys).count == 2)
         #expect(try library.load(rec.id).shares.count == 2)
     }
 
@@ -447,7 +486,9 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         http.on("spaces/A/attachments:upload", json: ["attachmentDataRef": ["resourceName": "R"]])
         http.on("spaces/A/messages", status: 403, json: ["error": ["message": "no permission"]])
         http.on("spaces/B/attachments:upload", json: ["attachmentDataRef": ["resourceName": "R"]])
-        http.on("spaces/B/messages", json: ["name": "spaces/B/messages/M", "thread": ["name": "spaces/B/threads/T"]])
+        for _ in 0..<3 {
+            http.on("spaces/B/messages", json: ["name": "spaces/B/messages/M", "thread": ["name": "spaces/B/threads/T"]])
+        }
         let outcome = try await service.share(ShareRequest(recordingID: rec.id, targets: [
             ShareTarget(destination: .googleChat, channel: "spaces/A"),
             ShareTarget(destination: .googleChat, channel: "spaces/B"),
@@ -496,6 +537,7 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         let rec = try makeRecording(in: library, size: 100)
         let http = MockTransport()
         http.on("oauth2.googleapis.com/token", json: ["access_token": "ya29.x", "expires_in": 3600])
+        http.on("spaces/A/messages", json: ["name": "spaces/A/messages/M", "thread": ["name": "spaces/A/threads/T"]])
         http.on("attachments:upload", status: 404, json: ["error": [
             "code": 404, "status": "NOT_FOUND",
             "message": "Google Chat app not found. To create a Chat app, you must turn on the Chat API and configure the app in the Google Cloud console.",

@@ -25,7 +25,24 @@ struct MenuBarContent: View {
                     }
                 }
 
-                Toggle("Camera", isOn: $recorder.options.cameraEnabled)
+                Picker("Record", selection: Binding(
+                    get: { recorder.region != nil },
+                    set: { partial in partial ? recorder.selectArea() : recorder.useFullScreen() }
+                )) {
+                    Text("Full screen").tag(false)
+                    Text("Part of screen").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if let region = recorder.region {
+                    HStack {
+                        Text("Area: \(Int(region.rect.width)) × \(Int(region.rect.height))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Change area…") { recorder.selectArea() }.buttonStyle(.link).font(.caption)
+                    }
+                }
+
+                Toggle("Include camera", isOn: $recorder.options.cameraEnabled)
                 if recorder.options.cameraEnabled {
                     Picker("Camera", selection: $recorder.options.cameraID) {
                         Text("Default").tag(String?.none)
@@ -42,7 +59,15 @@ struct MenuBarContent: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    Text("Drag the camera to any screen. It's only in the video while it's on the screen being recorded.")
+                    Button {
+                        recorder.toggleCameraPreview()
+                    } label: {
+                        Label(recorder.isShowingCamera ? "Hide Camera" : "See Camera",
+                              systemImage: recorder.isShowingCamera ? "video.slash" : "video")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    Text("Drag the camera anywhere. It's only in the video while it's inside the screen or area being recorded.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -99,12 +124,11 @@ struct MenuBarContent: View {
             displays = (try? await RecordingCoordinator.displays()) ?? []
             if recorder.options.displayID == nil { recorder.options.displayID = displays.first?.displayID }
             if displays.isEmpty { recorder.error = CaptureError.permissionDenied.localizedDescription }
-            recorder.showPreview()
         }
         .onChange(of: recorder.options.displayID) { recorder.displayChanged() }
         .onChange(of: recorder.options.shape) { recorder.updatePreviewStyle() }
         .onChange(of: recorder.options.size) { recorder.updatePreviewStyle() }
-        .onChange(of: recorder.options.cameraEnabled) { _, on in on ? recorder.showPreview() : recorder.hidePreview() }
+        .onChange(of: recorder.options.cameraEnabled) { _, on in if !on { recorder.hidePreview() } }
     }
 
     private var recordingControls: some View {

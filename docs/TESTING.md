@@ -5,7 +5,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 ## 1. Build
 
 1. Unzip `recap.zip`, then `cd recap` in Terminal.
-2. Run `swift test`. You should see 29 tests pass.
+2. Run `swift test`. You should see 36 tests pass.
 3. Run `./scripts/bootstrap.sh`, then `open Recap.xcodeproj`.
 4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
 5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
@@ -20,7 +20,9 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 ## 3. Record
 
 - [ ] With two displays: pick the second display in the menu, and the camera moves there. Drag it back to the first display and record: it's not in the video. Drag it onto the recorded display mid-recording: it appears.
-- [ ] Camera bubble appears bottom-left while the menu is open. Switch Circle / Square / Cutout and S / M / L. Cutout removes the background.
+- [ ] Opening the menu does **not** turn the camera on. Click **See Camera** to show it and **Hide Camera** to turn it off.
+- [ ] **Record → Part of screen:** drag a rectangle; the outline and toolbar appear. Put the camera inside the area and record: it's in the video. Move it outside: it's not. After the recording, the menu is back to **Full screen**.
+- [ ] After **See Camera**, the camera bubble appears bottom-left. Switch Circle / Square / Cutout and S / M / L. Cutout removes the background.
 - [ ] Turn on **Teleprompter**, paste a few sentences, and press **Start recording**.
 - [ ] A 3-2-1 countdown appears. The teleprompter shows under the menu bar and highlights words as you read them aloud.
 - [ ] Say "um" a couple of times and pause for 3 seconds once.
@@ -40,7 +42,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] Set up Slack (docs/SETUP.md). **Share** → Slack → pick a channel → **Share**. Check that the video appears in Slack.
 - [ ] Paste a Slack message link into "Reply in a thread" and share again. Check that it lands as a thread reply.
 - [ ] Google Chat: **Share** → Google Chat. All your spaces are listed; search for one, click the pin icon on two or three, and drag the pinned ones into your preferred order.
-- [ ] Tick two spaces and click **Share to 2**. Each space gets a new thread with the video.
+- [ ] Tick two spaces and click **Share to 2**. Each space gets a new thread: bold title first, then the video as a reply, then the description as a reply.
 - [ ] Optional: set up Discord the same way. Set the Discord limit to 1 MB in Settings → Sharing to force the Drive route.
 
 ## 6. MCP with Claude

@@ -64,35 +64,52 @@ public enum ShareError: Error, LocalizedError {
     }
 }
 
-/// Formats the post text for each chat's markup.
+/// The messages that make up one shared video: the thread starts with the
+/// bold title, and the video and the description are replies in it.
+public struct ThreadPost: Hashable, Sendable {
+    /// Top-level message that opens the thread.
+    public var title: String
+    /// Reply carrying the video (attachment) or the Drive link.
+    public var video: String
+    /// Reply with the description and chapters; nil when there's nothing to say.
+    public var details: String?
+
+    public var all: [String] { [title, video] + (details.map { [$0] } ?? []) }
+}
+
+/// Formats messages in each chat's markup.
 public enum MessageFormatter {
-    public static func text(
+    public static func thread(
         destination: DestinationKind, title: String, description: String,
         chapters: [Chapter], duration: Double, driveLink: String?
-    ) -> String {
+    ) -> ThreadPost {
         let bold: (String) -> String = { s in
+            // Stray asterisks would end the bold early.
+            let clean = s.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             switch destination {
-            case .slack, .googleChat: "*\(s)*"
-            case .discord: "**\(s)**"
+            case .slack, .googleChat: return "*\(clean)*"
+            case .discord: return "**\(clean)**"
             }
         }
         let link: (String, String) -> String = { label, url in
             switch destination {
-            case .slack: "<\(url)|\(label)>"
-            case .googleChat: "<\(url)|\(label)>"
+            case .slack, .googleChat: "<\(url)|\(label)>"
             case .discord: "[\(label)](\(url))"
             }
         }
 
-        var lines = ["🎬 \(bold(title)) · \(TimeFormat.clock(duration))"]
+        let clock = TimeFormat.clock(duration)
+        let video = driveLink.map { "▶️ \(link("Watch on Google Drive", $0)) · \(clock)" } ?? "🎬 Video · \(clock)"
+
+        var lines: [String] = []
         let desc = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !desc.isEmpty { lines += ["", desc] }
+        if !desc.isEmpty { lines.append(desc) }
         if !chapters.isEmpty {
-            lines += ["", bold("Chapters")]
+            if !lines.isEmpty { lines.append("") }
+            lines.append(bold("Chapters"))
             lines += chapters.map { "\(TimeFormat.clock($0.start))  \($0.title)" }
         }
-        if let driveLink { lines += ["", "▶️ " + link("Watch on Google Drive", driveLink)] }
-        return lines.joined(separator: "\n")
+        return ThreadPost(title: bold(title.isEmpty ? "Recording" : title), video: video, details: lines.isEmpty ? nil : lines.joined(separator: "\n"))
     }
 }
 
@@ -166,13 +183,13 @@ public struct ShareService: Sendable {
 
                 progress?(.posting(target))
                 let link = method == .drive ? driveLink : nil
-                let text = MessageFormatter.text(
+                let messages = MessageFormatter.thread(
                     destination: destination, title: title, description: description,
                     chapters: request.includeChapters ? recording.chapters : [],
                     duration: duration, driveLink: link
                 )
-                let posted = try await post(
-                    text: text, title: title, filename: filename,
+                let posted = try await postThread(
+                    messages, title: title, filename: filename,
                     attachment: method == .direct ? video : nil, target: target
                 )
                 records.append(ShareRecord(
@@ -193,24 +210,44 @@ public struct ShareService: Sendable {
         return ShareOutcome(records: records, failures: failures)
     }
 
-    private func post(text: String, title: String, filename: String, attachment: URL?, target: ShareTarget) async throws -> PostedMessage {
+    /// Posts the title as a new thread (or into `target.thread` when replying
+    /// to an existing one), then the video and the description as replies.
+    /// Returns the first message, which is what links point to.
+    private func postThread(
+        _ messages: ThreadPost, title: String, filename: String, attachment: URL?, target: ShareTarget
+    ) async throws -> PostedMessage {
         switch target.destination {
         case .slack:
             let token = try secrets.require(.slackUserToken, hint: "Add a Slack user token in Recap → Settings → Accounts")
             let slack = SlackClient(token: token, transport: transport)
+            let first = try await slack.postMessage(channel: target.channel, threadTS: target.thread, text: messages.title, unfurl: false)
+            let thread = target.thread ?? first.ref
             if let attachment {
-                return try await slack.uploadFile(
+                _ = try await slack.uploadFile(
                     attachment, filename: filename, title: title,
-                    channel: target.channel, threadTS: target.thread, message: text
+                    channel: target.channel, threadTS: thread, message: messages.video
                 )
+            } else {
+                _ = try await slack.postMessage(channel: target.channel, threadTS: thread, text: messages.video)
             }
-            return try await slack.postMessage(channel: target.channel, threadTS: target.thread, text: text)
+            if let details = messages.details {
+                _ = try await slack.postMessage(channel: target.channel, threadTS: thread, text: details, unfurl: false)
+            }
+            return first
 
         case .googleChat:
             let chat = GoogleChatClient(tokens: googleTokens, transport: transport)
-            return try await chat.post(space: target.channel, thread: target.thread, text: text, attachment: attachment)
+            let first = try await chat.post(space: target.channel, thread: target.thread, text: messages.title, attachment: nil)
+            let thread = target.thread ?? first.ref
+            _ = try await chat.post(space: target.channel, thread: thread, text: messages.video, attachment: attachment)
+            if let details = messages.details {
+                _ = try await chat.post(space: target.channel, thread: thread, text: details, attachment: nil)
+            }
+            return first
 
         case .discord:
+            // Webhooks can't open threads in ordinary text channels, so outside
+            // a thread the three messages are posted one after another.
             let raw = try secrets.require(
                 .discordWebhook(name: target.channel),
                 hint: "Add a webhook named \"\(target.channel)\" in Recap → Settings → Accounts"
@@ -220,10 +257,16 @@ public struct ShareService: Sendable {
             var threadID = target.thread
             // A pasted link to the webhook's own channel means "post in the channel".
             if let t = threadID, let info = try? await discord.info(), info.channelID == t { threadID = nil }
-            return try await discord.post(
-                content: text, threadID: threadID, file: attachment,
-                username: settings.discordDisplayName, avatarURL: settings.discordAvatarURL
-            )
+            let post = { (text: String, file: URL?) in
+                try await discord.post(
+                    content: text, threadID: threadID, file: file,
+                    username: self.settings.discordDisplayName, avatarURL: self.settings.discordAvatarURL
+                )
+            }
+            let first = try await post(messages.title, nil)
+            _ = try await post(messages.video, attachment)
+            if let details = messages.details { _ = try await post(details, nil) }
+            return first
         }
     }
 

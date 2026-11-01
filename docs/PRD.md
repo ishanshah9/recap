@@ -53,7 +53,14 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - Pause and resume leave no gap in the file.
 - Global hotkeys work without Accessibility permission: ⌥⇧R start/stop, ⌥⇧P pause.
 
+### 5.1a Recording area
+- The default is **full screen**; nothing needs choosing for a normal recording.
+- **Part of screen:** drag out a rectangle on a dimmed overlay. Return reuses the last area; Esc cancels. A dashed outline and a small toolbar (**Record this area / Change / Full screen**) stay around it until recording. During recording the outline turns red and sits just outside the recorded pixels.
+- Only that area is recorded (ScreenCaptureKit `sourceRect`). The camera bubble is in the video only while it's inside the area.
+- The area resets to full screen after each recording; the last area is remembered and offered next time.
+
 ### 5.2 Camera bubble
+- The camera stays **off** when the menu opens. **See Camera** shows the preview so you can position and style it; **Hide Camera** turns it off. Starting a recording with *Include camera* on turns it on automatically.
 - Shapes: circle, rounded square, cutout. Sizes: S, M, L. It's draggable, and its shape and size can be changed on hover before recording; controls are hidden while recording.
 - Cutout uses Vision person segmentation (balanced quality) with a soft edge, plus automatic 3:4 head-and-shoulders framing that eases to follow you.
 - The camera image is mirrored, like a mirror.
@@ -84,6 +91,7 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - Message format is per-platform markup: 🎬 **Title** · duration, then the description, chapters, and the Drive link when used.
 - Link parsing handles Slack permalinks (including reply links with `thread_ts`), Google Chat room, `mail.google.com` and `spaces/…` forms, and Discord channel and thread links.
 - Share history is stored per recording; the last 10 targets are remembered for one-click reuse.
+- **Thread layout:** every share is a thread. The **bold title** is the first message; the **video** (attachment or Drive link) is the first reply; the **description and chapters** are the second reply. When replying in an existing thread, all three go into that thread. Discord webhooks can't open threads in normal channels, so there they're three consecutive messages.
 - **Choosing channels:** the share sheet lists every channel or space you belong to. For Google Chat that's named spaces first, then group chats; DMs are behind a toggle. The list is searchable, and you can select several. Each selected channel gets **a new thread containing the video**. Google Chat uses a unique thread key, so this also works in spaces with in-line threading. Pasting a thread link replies in that one thread instead.
 - **Pins:** any channel or space can be pinned. Pins appear first in the share sheet and in `list_destinations`, in the order you choose; drag to reorder in the share sheet or in Settings → Sharing.
 - Posting to several channels uploads to Drive at most once. One failing channel doesn't stop the others; results are shown per channel.

@@ -20,6 +20,14 @@ public struct ChatChannel: Codable, Hashable, Sendable, Identifiable {
 
 public struct PostedMessage: Hashable, Sendable {
     public var permalink: String?
+    /// What later replies attach to: Slack message ts, Google Chat thread
+    /// name, or Discord message id.
+    public var ref: String?
+
+    public init(permalink: String?, ref: String? = nil) {
+        self.permalink = permalink
+        self.ref = ref
+    }
 }
 
 /// Slack Web API with a user token (xoxp-…), so posts appear as the user.
@@ -128,8 +136,8 @@ public struct SlackClient: Sendable {
         var complete: [String: Any] = [
             "files": [["id": fileID, "title": title]],
             "channel_id": channel,
-            "initial_comment": message,
         ]
+        if !message.isEmpty { complete["initial_comment"] = message }
         if let threadTS { complete["thread_ts"] = threadTS }
         let done = try await callJSON("files.completeUploadExternal", body: complete)
         let permalink = (done["files"] as? [[String: Any]])?.first?["permalink"] as? String
@@ -149,7 +157,7 @@ public struct SlackClient: Sendable {
             return PostedMessage(permalink: nil)
         }
         let link = try? await call("chat.getPermalink", form: [("channel", channelID), ("message_ts", ts)])
-        return PostedMessage(permalink: link?["permalink"] as? String)
+        return PostedMessage(permalink: link?["permalink"] as? String, ref: ts)
     }
 
     /// Who the token belongs to, for the Settings screen.

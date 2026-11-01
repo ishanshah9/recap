@@ -278,7 +278,8 @@ public struct GoogleChatClient: Sendable {
         var req = URLRequest(url: c.url!, method: "POST", headers: ["Authorization": "Bearer \(token)"])
         try req.setJSONBody(message)
         let r = try await Self.explainingSetupErrors { try await transport.json(req, service: "Google Chat") }
-        return PostedMessage(permalink: Self.permalink(messageName: r["name"] as? String, thread: (r["thread"] as? [String: Any])?["name"] as? String))
+        let threadName = (r["thread"] as? [String: Any])?["name"] as? String
+        return PostedMessage(permalink: Self.permalink(messageName: r["name"] as? String, thread: threadName), ref: threadName)
     }
 
     private func uploadAttachment(_ file: URL, space: String, token: String) async throws -> [String: Any] {

@@ -18,6 +18,9 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         var microphoneID: String?
         var captureSystemAudio: Bool
         var framesPerSecond: Int = 30
+        /// Part of the display to record (display points, top-left origin);
+        /// nil records the whole display.
+        var sourceRect: CGRect?
     }
 
     /// Called on the capture queue with every microphone buffer, for live speech recognition.
@@ -54,8 +57,10 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
         // Capture at the display's native pixel size, capped at 4K width.
         let scale = Double(filter.pointPixelScale)
-        var width = Int(Double(config.display.width) * scale)
-        var height = Int(Double(config.display.height) * scale)
+        let displayBounds = CGRect(x: 0, y: 0, width: config.display.width, height: config.display.height)
+        let area = config.sourceRect.map { $0.intersection(displayBounds) }.flatMap { $0.isEmpty ? nil : $0 }
+        var width = Int(Double(area?.width ?? CGFloat(config.display.width)) * scale)
+        var height = Int(Double(area?.height ?? CGFloat(config.display.height)) * scale)
         if width > 3840 {
             height = height * 3840 / width
             width = 3840
@@ -64,6 +69,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         height -= height % 2
 
         let sc = SCStreamConfiguration()
+        if let area { sc.sourceRect = area }
         sc.width = width
         sc.height = height
         sc.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(config.framesPerSecond))

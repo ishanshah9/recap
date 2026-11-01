@@ -165,9 +165,9 @@ struct ShareSheet: View {
             return link.thread == nil ? "Posts a new thread in the linked \(noun)." : "Replies in that thread (the list above is ignored)."
         }
         switch selection.count {
-        case 0: return "Select one or more \(noun)s. Each gets a new thread with the video."
-        case 1: return "Starts a new thread with the video in 1 \(noun)."
-        default: return "Starts a new thread with the video in each of \(selection.count) \(noun)s."
+        case 0: return "Select one or more \(noun)s. Each gets a new thread titled with the bold title; the video and description are replies in it."
+        case 1: return "Starts a new thread in 1 \(noun): bold title, then the video and description as replies."
+        default: return "Starts a new thread in each of \(selection.count) \(noun)s: bold title, then the video and description as replies."
         }
     }
 
@@ -187,12 +187,15 @@ struct ShareSheet: View {
     }
 
     private var previewText: String {
-        MessageFormatter.text(
+        let post = MessageFormatter.thread(
             destination: destination, title: title, description: description,
             chapters: includeChapters ? (recording?.chapters ?? []) : [],
             duration: recording?.editedDuration ?? 0,
             driveLink: resolvedMethod == .drive ? "https://drive.google.com/…" : nil
         )
+        var parts = ["Thread title:\n\(post.title)", "↳ Reply 1 (video):\n\(post.video)"]
+        if let details = post.details { parts.append("↳ Reply 2 (description):\n\(details)") }
+        return parts.joined(separator: "\n\n")
     }
 
     private func results(_ outcome: ShareOutcome) -> some View {

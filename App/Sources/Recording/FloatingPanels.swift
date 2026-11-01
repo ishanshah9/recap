@@ -27,6 +27,10 @@ final class FloatingPanel<Content: View>: NSPanel {
 }
 
 extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
     /// The screen that matches a ScreenCaptureKit display id.
     static func with(displayID: CGDirectDisplayID) -> NSScreen? {
         screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID }
