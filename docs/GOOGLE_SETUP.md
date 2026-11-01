@@ -5,7 +5,11 @@ Recap uses your Google account for two things:
 - **Google Chat:** list the spaces you're in, and post a thread as you. The thread is the bold title, then the video and the description as replies.
 - **Google Drive:** hold videos that are too big to attach to a chat message, and share them with a link.
 
-Recap is a desktop app you run yourself, so it uses a Google Cloud project that **you or your team own**. This guide sets that project up once. It takes about 15 minutes. After that, each person just clicks **Sign in with Google** in Recap.
+Recap is a desktop app you run yourself, so it uses a Google Cloud project that **you or your team own**.
+
+**Who does what**
+- **One person, once (about 15 minutes):** steps 1–5. You set up the project and put one Client ID into `Config/Google.xcconfig`. There's no secret, since Mac apps use Google's "iOS" client type, which doesn't have one.
+- **Everyone else:** open Recap, then **Settings → Accounts → Sign in with Google**. They don't need any IDs, secrets or Cloud console access.
 
 > **You need a Google Workspace account** (a work or school account). The Google Chat API doesn't work with personal @gmail.com accounts.
 
@@ -19,8 +23,8 @@ Recap is a desktop app you run yourself, so it uses a Google Cloud project that 
 | 2 | APIs & Services → Library | Enable **Google Chat API** and **Google Drive API** | team |
 | 3 | Google Auth Platform | Branding, Audience (**Internal**), Data Access (5 scopes) | team |
 | 4 | Google Chat API → Configuration | App name, avatar, description; **interactive features off** | team |
-| 5 | Google Auth Platform → Clients | Create a **Desktop app** OAuth client; copy its ID and secret | team |
-| 6 | Recap → Settings → Accounts | Paste the ID and secret, then **Sign in with Google** | person |
+| 5 | Google Auth Platform → Clients | Create an **iOS** OAuth client (bundle ID `app.recap.Recap`); paste its Client ID into `Config/Google.xcconfig`; build | team |
+| 6 | Recap → Settings → Accounts | **Sign in with Google**. Nothing to paste. | person |
 | 7 | Recap → Settings → Sharing | Drive link access, Workspace domain, optional folder | person |
 
 ---
@@ -88,28 +92,39 @@ Google requires a Chat app configuration even though Recap only posts **as you**
 4. Leave **Visibility** empty, and leave the **Logs** setting at its default.
 5. Click **Save**. Allow a minute or two for it to take effect.
 
-## 5. Create the OAuth client (Desktop app)
+## 5. Create the OAuth client and build it into Recap
 
-1. Go to **Google Auth Platform → Clients**, or **APIs & Services → Credentials → Create credentials → OAuth client ID**.
-2. **Application type:** **Desktop app**. Don't choose "Web application", which causes `redirect_uri_mismatch`.
-3. **Name:** `Recap for Mac`, then click **Create**.
-4. Copy the **Client ID** (ends with `.apps.googleusercontent.com`) and the **Client secret**. **Download JSON** keeps a copy.
+1. Go to **Google Auth Platform → Clients → Create client**, or **APIs & Services → Credentials → Create credentials → OAuth client ID**.
+2. **Application type:** **iOS**. Google uses the iOS type for Mac apps too. It has **no client secret**, and sign-in returns to the app through a private link scheme, so no local server is involved.
+3. **Name:** `Recap for Mac`
+4. **Bundle ID:** `app.recap.Recap`. Leave App Store ID and Team ID empty.
+5. Click **Create** and copy the **Client ID**, which ends with `.apps.googleusercontent.com`.
+6. In the Recap source folder, open `Config/Google.xcconfig` and set:
+   ```
+   GOOGLE_OAUTH_CLIENT_ID = 1234567890-abc123.apps.googleusercontent.com
+   ```
+7. Rebuild: run `./scripts/bootstrap.sh`, then build in Xcode with ⌘R.
 
-You don't need to add a redirect URI. Desktop clients allow Recap's sign-in page on `http://127.0.0.1:<random port>` automatically.
+The Client ID isn't sensitive. It only identifies the app, and each person still signs in with their own account. It's fine to commit `Config/Google.xcconfig`, so anyone who builds from the repo gets sign-in working with no setup.
 
-> The whole team can use this one client. A desktop client secret isn't truly secret: it identifies the app, not a person. Each teammate still signs in with their **own** Google account and gets their own access. Share the ID and secret through your password manager, not in a public channel.
+**Getting Recap to teammates:** they can build from the repo, or you can send them the built app. In Xcode, use **Product → Archive → Distribute App → Copy App**. Builds signed with a personal team make macOS warn on first open; right-click the app and choose **Open**. For a wider rollout, sign with a Developer ID; see PRD §9.
 
 ## 6. Sign in from Recap
 
-1. Open **Recap → Settings… → Accounts → Google (Drive + Chat)**.
-2. Paste the **OAuth client ID** and **OAuth client secret**.
-3. Click **Sign in with Google**. Your browser opens.
-4. Choose your work account.
+1. Open **Recap → Settings… → Accounts → Google (Drive + Chat)** and click **Sign in with Google**.
+2. A Google sign-in sheet opens. Choose your work account.
    - With an **External, Testing** app, Google first shows *"Google hasn't verified this app"*. Click **Continue**.
-5. On the permissions screen, **leave every box checked** and click **Continue**. Unchecking one leads to "insufficient scopes" errors later.
-6. The tab says *"You're signed in to Recap"*. Back in Recap, Settings shows *"Signed in as you@company.com"*.
+3. On the permissions screen, **leave every box checked** and click **Continue**. Unchecking one leads to "insufficient scopes" errors later.
+4. The sheet closes, and Settings shows *"Signed in as you@company.com"*.
 
-Recap stores a refresh token in your macOS **Keychain**; nothing is written to disk in plain text. To revoke access later, go to <https://myaccount.google.com/permissions> and remove **Recap**. Then click **Sign out** in Recap.
+Recap stores a refresh token in your macOS **Keychain**; nothing is written to disk in plain text. The MCP server uses the same sign-in. To revoke access later, go to <https://myaccount.google.com/permissions> and remove **Recap**. Then click **Sign out** in Recap.
+
+### Alternative: your own Desktop client (advanced)
+If you can't change the build, for example when using someone else's copy of Recap with your own Cloud project:
+1. Create a client of type **Desktop app** instead.
+2. Paste its Client ID **and** secret into **Settings → Accounts → Advanced: use your own OAuth client**.
+
+Recap then signs in through your browser and a local redirect. Clear both fields to go back to the built-in sign-in.
 
 ## 7. Drive sharing settings in Recap
 
@@ -139,8 +154,10 @@ When does Drive get used? With **Auto**, videos up to **200 MB** are attached di
 |---|---|---|
 | **Google Chat app not found** (404) | Step 4 not done, or done in a different project | Complete step 4 in the **same** project as the OAuth client; wait 2 minutes |
 | **Google Chat API has not been used in project … / SERVICE_DISABLED** (403) | API not enabled | Step 2; wait a few minutes |
-| **Error 400: redirect_uri_mismatch** | Client type is "Web application" | Create a **Desktop app** client (step 5) and paste its ID and secret |
-| **Error 401: invalid_client** | ID or secret mistyped, or the client was deleted | Re-copy both from **Clients**; check for spaces at the ends |
+| **"This build of Recap has no Google client ID"** | `Config/Google.xcconfig` is empty, or the app wasn't rebuilt after editing it | Do step 5.6–5.7 and rebuild |
+| **Error 400: redirect_uri_mismatch** or **invalid_request** with the built-in sign-in | The client isn't the **iOS** type, or its bundle ID isn't `app.recap.Recap` | Create an **iOS** client with that bundle ID (step 5) |
+| **Error 400: redirect_uri_mismatch** with your own client | Client type is "Web application" | Use a **Desktop app** client under Advanced |
+| **Error 401: invalid_client** | Client ID (or, under Advanced, the secret) mistyped, or the client was deleted | Re-copy from **Clients**; check for spaces at the ends |
 | **Error 403: access_denied**, "has not completed the Google verification process" | External + Testing, and you're not a test user | Add yourself under **Audience → Test users**, or switch to **Internal** |
 | **Access blocked: admin_policy_enforced** / "has not been granted access" | Your Workspace admin restricts third-party apps | Admin: **Admin console → Security → Access and data control → API controls → Manage third-party app access → Configure new app**, search for the client ID, set **Trusted** |
 | Sign-in works, then a week later **invalid_grant / Token has been expired or revoked** | External + Testing tokens expire after 7 days, or access was revoked | Click **Sign in again**; switch the app to **Internal** to stop the weekly expiry |
@@ -155,5 +172,5 @@ When does Drive get used? With **Auto**, videos up to **200 MB** are attached di
 - **APIs:** turn on Chat and Drive for the project.
 - **Google Auth Platform:** what users see when signing in, and which permissions (scopes) Recap may ask for.
 - **Chat app configuration:** Google's prerequisite for any app that creates Chat messages.
-- **OAuth client:** the ID and secret Recap uses to start sign-in.
+- **OAuth client:** the Client ID built into Recap that starts sign-in. The iOS type has no secret.
 - **Sign in:** each person grants Recap access to their own account; tokens stay in their Keychain.

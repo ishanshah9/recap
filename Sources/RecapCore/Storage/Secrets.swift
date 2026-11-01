@@ -11,6 +11,8 @@ public enum SecretKey: Hashable, Sendable {
     case googleClientSecret
     /// Long-lived refresh token from the Google sign-in in Settings.
     case googleRefreshToken
+    /// The client the refresh token belongs to (built-in or custom).
+    case googleSignedInClientID
     case discordWebhook(name: String)
 
     public var account: String {
@@ -20,6 +22,7 @@ public enum SecretKey: Hashable, Sendable {
         case .googleClientID: "google-client-id"
         case .googleClientSecret: "google-client-secret"
         case .googleRefreshToken: "google-refresh-token"
+        case .googleSignedInClientID: "google-signed-in-client-id"
         case .discordWebhook(let name): "discord-webhook:\(name)"
         }
     }

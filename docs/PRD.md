@@ -158,7 +158,7 @@ These are already built in:
 Still needed before a public launch:
 1. Developer ID signing, notarization and Sparkle auto-updates.
 2. A **Slack OAuth install flow** (distributed Slack app with a redirect to a small auth relay) in place of pasted tokens.
-3. Google OAuth app verification for the `drive.file` and Chat scopes, plus a published privacy policy.
+3. Google sign-in already uses a built-in, secret-less iOS-type client (Config/Google.xcconfig). Remaining: Google OAuth app verification for the `drive.file` and Chat scopes, plus a published privacy policy.
 4. A shared Keychain access group for the app and helper (removes the first-run "Allow" prompt).
 5. Onboarding: a permissions walkthrough for Screen Recording, Camera, Mic and Speech, and account connection.
 6. Optional hosted viewer page if teams want comments and analytics; this would be a separate service.

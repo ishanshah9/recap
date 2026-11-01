@@ -34,6 +34,7 @@ struct AccountsSettings: View {
     @State private var slackStatus: String?
     @State private var googleStatus: String?
     @State private var newWebhookName = ""
+    @State private var showGoogleAdvanced = GoogleSignIn.builtInClientID == nil
     @State private var newWebhookURL = ""
 
     var body: some View {
@@ -53,21 +54,34 @@ struct AccountsSettings: View {
             }
 
             Section {
-                SecretField(label: "OAuth client ID", key: .googleClientID, prompt: "….apps.googleusercontent.com")
-                SecretField(label: "OAuth client secret", key: .googleClientSecret)
                 HStack {
                     Button(model.secrets.get(.googleRefreshToken) == nil ? "Sign in with Google" : "Sign in again") {
                         Task { await signInGoogle() }
                     }
+                    .buttonStyle(.borderedProminent)
                     if model.secrets.get(.googleRefreshToken) != nil {
-                        Button("Sign out") { try? model.secrets.set(nil, for: .googleRefreshToken); googleStatus = "Signed out" }
+                        Button("Sign out") {
+                            try? model.secrets.set(nil, for: .googleRefreshToken)
+                            try? model.secrets.set(nil, for: .googleSignedInClientID)
+                            googleStatus = "Signed out"
+                        }
                     }
                     if let googleStatus { Text(googleStatus).foregroundStyle(.secondary) }
+                }
+                if GoogleSignIn.builtInClientID == nil {
+                    Text("This build has no built-in Google client. Whoever builds Recap adds one in Config/Google.xcconfig (docs/GOOGLE_SETUP.md), or enter your own under Advanced.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                DisclosureGroup("Advanced: use your own OAuth client", isExpanded: $showGoogleAdvanced) {
+                    SecretField(label: "OAuth client ID", key: .googleClientID, prompt: "….apps.googleusercontent.com")
+                    SecretField(label: "OAuth client secret", key: .googleClientSecret)
+                    Text("Only for a Desktop-type client from your own Google Cloud project. Leave both empty to use Recap's built-in sign-in.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
                 Text("Google (Drive + Chat)")
             } footer: {
-                Text("Uses a Desktop OAuth client from your Google Cloud project with the Drive and Chat APIs enabled. Only files Recap creates are accessible (drive.file scope).")
+                Text("Recap can post to Google Chat as you and upload large videos to your Drive. It can only see Drive files it created.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -118,7 +132,7 @@ struct AccountsSettings: View {
     }
 
     private func signInGoogle() async {
-        googleStatus = "Waiting for browser…"
+        googleStatus = "Waiting for Google…"
         do {
             let email = try await GoogleSignIn.signIn(secrets: model.secrets)
             googleStatus = "Signed in\(email.map { " as \($0)" } ?? "")"

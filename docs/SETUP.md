@@ -74,7 +74,7 @@ claude mcp add recap -- "/Applications/Recap.app/Contents/MacOS/recap-mcp"
 
 The first time the server reads a token, macOS asks whether `recap-mcp` may use the Keychain item. Choose **Always Allow**.
 
-To run the server without the app, for example from CI or another machine, build it with `swift build -c release --product recap-mcp` and pass secrets as environment variables: `RECAP_ANTHROPIC_API_KEY`, `RECAP_SLACK_USER_TOKEN`, `RECAP_GOOGLE_CLIENT_ID`, `RECAP_GOOGLE_CLIENT_SECRET`, `RECAP_GOOGLE_REFRESH_TOKEN` and `RECAP_DISCORD_WEBHOOK_<NAME>`. You can relocate the library with `RECAP_LIBRARY` and the settings file with `RECAP_SETTINGS`.
+To run the server without the app, for example from CI or another machine, build it with `swift build -c release --product recap-mcp` and pass secrets as environment variables: `RECAP_ANTHROPIC_API_KEY`, `RECAP_SLACK_USER_TOKEN`, `RECAP_GOOGLE_SIGNED_IN_CLIENT_ID` and `RECAP_GOOGLE_REFRESH_TOKEN` (or, for a custom Desktop client, `RECAP_GOOGLE_CLIENT_ID`, `RECAP_GOOGLE_CLIENT_SECRET` and the refresh token) and `RECAP_DISCORD_WEBHOOK_<NAME>`. You can relocate the library with `RECAP_LIBRARY` and the settings file with `RECAP_SETTINGS`.
 
 Example prompts:
 

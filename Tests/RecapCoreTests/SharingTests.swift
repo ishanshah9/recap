@@ -551,3 +551,37 @@ func makeRecording(in library: LibraryStore, size: Int, export: Bool = true) thr
         }
     }
 }
+
+@Suite struct GoogleOAuthTests {
+    @Test func appRedirectFromClientID() {
+        #expect(GoogleOAuth.appRedirectScheme(clientID: "1234-abcd.apps.googleusercontent.com") == "com.googleusercontent.apps.1234-abcd")
+        #expect(GoogleOAuth.appRedirectURI(clientID: " 1234-abcd.apps.googleusercontent.com\n") == "com.googleusercontent.apps.1234-abcd:/oauth2redirect/google")
+        #expect(GoogleOAuth.appRedirectScheme(clientID: "not-a-client") == nil)
+        #expect(GoogleOAuth.appRedirectScheme(clientID: ".apps.googleusercontent.com") == nil)
+    }
+
+    @Test func refreshUsesTheClientThatSignedIn() async throws {
+        let http = MockTransport()
+        http.on("oauth2.googleapis.com/token", json: ["access_token": "a1", "expires_in": 3600])
+        // A stale custom client in Settings mustn't leak its secret into the built-in client's refresh.
+        let secrets = MemorySecretStore([
+            .googleRefreshToken: "r", .googleSignedInClientID: "1-built.apps.googleusercontent.com",
+            .googleClientID: "2-custom.apps.googleusercontent.com", .googleClientSecret: "s3cret",
+        ])
+        #expect(try await GoogleTokenProvider(secrets: secrets, transport: http).accessToken() == "a1")
+        #expect(http.form(0)["client_id"] == "1-built.apps.googleusercontent.com")
+        #expect(http.form(0)["client_secret"] == nil)
+    }
+
+    @Test func publicClientExchangeSendsNoSecret() async throws {
+        let http = MockTransport()
+        http.on("oauth2.googleapis.com/token", json: ["access_token": "a", "refresh_token": "r", "expires_in": 3600])
+        let tokens = try await GoogleOAuth(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil, transport: http)
+            .exchange(code: "c", redirectURI: "com.googleusercontent.apps.1-x:/oauth2redirect/google", codeVerifier: "v")
+        #expect(tokens.refreshToken == "r")
+        let form = http.form(0)
+        #expect(form["client_secret"] == nil)
+        #expect(form["code_verifier"] == "v")
+        #expect(form["redirect_uri"] == "com.googleusercontent.apps.1-x:/oauth2redirect/google")
+    }
+}

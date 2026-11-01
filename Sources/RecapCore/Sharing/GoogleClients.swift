@@ -27,6 +27,22 @@ public struct GoogleOAuth: Sendable {
         self.transport = transport
     }
 
+    /// For an "iOS" type client (what Google uses for Mac apps; it has no
+    /// secret), the custom URL scheme Google redirects to after sign-in:
+    /// `1234-abc.apps.googleusercontent.com` → `com.googleusercontent.apps.1234-abc`.
+    public static func appRedirectScheme(clientID: String) -> String? {
+        let suffix = ".apps.googleusercontent.com"
+        let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard id.hasSuffix(suffix) else { return nil }
+        let prefix = id.dropLast(suffix.count)
+        guard !prefix.isEmpty, !prefix.contains(".") else { return nil }
+        return "com.googleusercontent.apps.\(prefix)"
+    }
+
+    public static func appRedirectURI(clientID: String) -> String? {
+        appRedirectScheme(clientID: clientID).map { "\($0):/oauth2redirect/google" }
+    }
+
     public func authorizationURL(redirectURI: String, codeChallenge: String, state: String) -> URL {
         var c = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         c.queryItems = [
@@ -93,9 +109,14 @@ public actor GoogleTokenProvider {
         if let cached, cached.expiresAt > Date() { return cached.accessToken }
         let hint = "Sign in with Google in Recap → Settings → Accounts"
         let refresh = try secrets.require(.googleRefreshToken, hint: hint)
+        // Refresh with the client that signed in. The built-in client has no
+        // secret; a custom Desktop client does.
+        let custom = secrets.get(.googleClientID)
+        let clientID = secrets.get(.googleSignedInClientID) ?? custom
+        guard let clientID, !clientID.isEmpty else { throw SecretError.missing(.googleSignedInClientID, hint: hint) }
         let oauth = GoogleOAuth(
-            clientID: try secrets.require(.googleClientID, hint: hint),
-            clientSecret: secrets.get(.googleClientSecret),
+            clientID: clientID,
+            clientSecret: clientID == custom ? secrets.get(.googleClientSecret) : nil,
             transport: transport
         )
         let tokens = try await oauth.refresh(refreshToken: refresh)

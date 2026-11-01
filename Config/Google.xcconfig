@@ -1,0 +1,9 @@
+// Built-in Google sign-in for Recap.
+//
+// Paste the Client ID of a Google OAuth client of type "iOS" whose bundle ID
+// is app.recap.Recap, e.g.
+//   GOOGLE_OAUTH_CLIENT_ID = 1234567890-abc123.apps.googleusercontent.com
+// It isn't a secret (iOS clients have none), so it's fine to commit. With it
+// set, everyone using this build just clicks "Sign in with Google".
+// See docs/GOOGLE_SETUP.md.
+GOOGLE_OAUTH_CLIENT_ID =

@@ -41,6 +41,10 @@ targets:
   Recap:
     type: application
     platform: macOS
+    # GOOGLE_OAUTH_CLIENT_ID lives here; it becomes RecapGoogleClientID in Info.plist.
+    configFiles:
+      Debug: Config/Google.xcconfig
+      Release: Config/Google.xcconfig
     sources:
       - App/Sources
       - path: App/Resources
@@ -55,6 +59,7 @@ targets:
         NSMicrophoneUsageDescription: Recap records your voice with the video.
         NSSpeechRecognitionUsageDescription: Recap listens while you record so the teleprompter can follow your voice. Speech is recognized on this Mac.
         NSHumanReadableCopyright: ""
+        RecapGoogleClientID: $(GOOGLE_OAUTH_CLIENT_ID)
     entitlements:
       path: App/Recap.entitlements
       properties:
