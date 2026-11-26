@@ -5,7 +5,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 ## 1. Build
 
 1. Unzip `recap.zip`, then `cd recap` in Terminal.
-2. Run `swift test`. You should see 39 tests pass.
+2. Run `swift test`. You should see 42 tests pass.
 3. Run `./scripts/bootstrap.sh`, then `open Recap.xcodeproj`.
 4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
 5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
@@ -26,7 +26,9 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] Turn on **Teleprompter**, paste a few sentences, and press **Start recording**.
 - [ ] A 3-2-1 countdown appears. The teleprompter shows under the menu bar and highlights words as you read them aloud.
 - [ ] Say "um" a couple of times and pause for 3 seconds once.
-- [ ] Press ⌥⇧P to pause, then again to resume. Press ⌥⇧R to finish.
+- [ ] Press ⌥⇧P to pause, then again to resume.
+- [ ] **Draw on screen:** click the pencil in the control bar (or ⌥⇧A). Try Pen, Highlighter, Arrow, Box, Text and the Laser; change color and width; ⌘Z undoes. Switch to **Mouse** (or Esc) and click an app: clicks go through. Turn on **Fade** and draw: it vanishes after ~4 s. ⌥⇧C clears.
+- [ ] Press ⌥⇧R to finish. In the video, the drawings appear; the toolbox and control bar don't.
 
 ## 4. Process and edit
 

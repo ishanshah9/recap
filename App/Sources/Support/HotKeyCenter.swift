@@ -4,6 +4,8 @@ import Foundation
 /// System-wide shortcuts via Carbon hot keys (no Accessibility permission needed).
 ///   ⌥⇧R  start / stop recording
 ///   ⌥⇧P  pause / resume
+///   ⌥⇧A  draw on screen / back to the mouse (while recording)
+///   ⌥⇧C  clear drawings (while recording)
 final class HotKeyCenter {
     static let shared = HotKeyCenter()
 
@@ -13,6 +15,8 @@ final class HotKeyCenter {
     private enum Action: UInt32 {
         case toggleRecording = 1
         case togglePause = 2
+        case toggleDrawing = 3
+        case clearDrawings = 4
     }
 
     func register() {
@@ -26,6 +30,8 @@ final class HotKeyCenter {
                     switch Action(rawValue: id.id) {
                     case .toggleRecording: recorder.toggle()
                     case .togglePause: recorder.togglePause()
+                    case .toggleDrawing: if recorder.isRecording { recorder.annotations.toggleDrawing() }
+                    case .clearDrawings: if recorder.isRecording { recorder.annotations.clear() }
                     case nil: break
                     }
                 }
@@ -36,6 +42,8 @@ final class HotKeyCenter {
         let modifiers = UInt32(optionKey | shiftKey)
         add(.toggleRecording, keyCode: UInt32(kVK_ANSI_R), modifiers: modifiers)
         add(.togglePause, keyCode: UInt32(kVK_ANSI_P), modifiers: modifiers)
+        add(.toggleDrawing, keyCode: UInt32(kVK_ANSI_A), modifiers: modifiers)
+        add(.clearDrawings, keyCode: UInt32(kVK_ANSI_C), modifiers: modifiers)
     }
 
     private func add(_ action: Action, keyCode: UInt32, modifiers: UInt32) {

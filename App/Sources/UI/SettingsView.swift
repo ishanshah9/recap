@@ -211,6 +211,9 @@ struct RecordingSettings: View {
             Section("Shortcuts") {
                 LabeledContent("Start / stop recording", value: "⌥⇧R")
                 LabeledContent("Pause / resume", value: "⌥⇧P")
+                LabeledContent("Draw on screen / back to mouse", value: "⌥⇧A")
+                LabeledContent("Clear drawings", value: "⌥⇧C")
+                LabeledContent("Undo / redo drawing", value: "⌘Z / ⇧⌘Z")
             }
         }
         .formStyle(.grouped)

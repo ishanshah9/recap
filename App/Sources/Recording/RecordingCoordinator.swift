@@ -60,6 +60,9 @@ final class RecordingCoordinator {
     /// asked (See Camera) or when a recording starts.
     var isShowingCamera: Bool { bubble != nil }
 
+    /// On-screen drawing while recording (pen, arrows, laser…).
+    let annotations = AnnotationController()
+
     private var engine: ScreenCaptureEngine?
     private var bubble: CameraBubble?
     private var teleprompter: TeleprompterWindow?
@@ -235,13 +238,19 @@ final class RecordingCoordinator {
                 }
             }
 
+            // The drawing canvas must exist before the capture starts so it
+            // can be included in the video. It lets clicks through until a
+            // drawing tool is picked.
+            annotations.attach(to: screen)
+
             try await runCountdown(on: screen)
 
             // Exclude every Recap window from the capture except the camera bubble.
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let ourApp = content.applications.first { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            let bubbleWindowID = bubble?.windowNumber.map { CGWindowID($0) }
-            let bubbleWindows = content.windows.filter { $0.windowID == bubbleWindowID }
+            // Recap windows in the video: the camera bubble and the annotation canvas.
+            let includedIDs = Set([bubble?.windowNumber, annotations.canvasWindowNumber].compactMap { $0.map { CGWindowID($0) } })
+            let bubbleWindows = content.windows.filter { includedIDs.contains($0.windowID) }
 
             let recording = try AppModel.shared.library.create(script: teleprompter == nil ? nil : script)
             recordingID = recording.id
@@ -336,6 +345,7 @@ final class RecordingCoordinator {
         bubble = nil
         controlBar?.orderOut(nil)
         controlBar = nil
+        annotations.detach()
         // Back to the default: the next recording is full screen.
         useFullScreen()
         countdownPanel?.orderOut(nil)
@@ -375,8 +385,9 @@ final class RecordingCoordinator {
     }
 
     private func showControlBar(on screen: NSScreen) {
-        let size = CGSize(width: 260, height: 52)
+        let size = CGSize(width: 300, height: 52)
         let panel = FloatingPanel(rootView: ControlBarView(coordinator: self), size: size)
+        panel.level = AnnotationController.controlsLevel
         panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.minY + 24))
         panel.orderFrontRegardless()
         controlBar = panel
@@ -416,6 +427,11 @@ struct ControlBarView: View {
                 Image(systemName: coordinator.phase == .paused ? "play.fill" : "pause.fill")
             }
             .help("Pause / resume (⌥⇧P)")
+            Button { coordinator.annotations.toggleToolbox() } label: {
+                Image(systemName: "pencil.tip.crop.circle")
+                    .foregroundStyle(coordinator.annotations.isToolboxVisible ? Color.accentColor : .white)
+            }
+            .help("Draw on screen (⌥⇧A)")
             Button { Task { await coordinator.stop() } } label: {
                 Image(systemName: "stop.fill").foregroundStyle(.red)
             }

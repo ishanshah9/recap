@@ -66,6 +66,13 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - The camera image is mirrored, like a mirror.
 - **Multiple displays:** the bubble can be dragged freely to any display, before or during recording. It appears in the video only while it's on the display being recorded. Choosing a different display in the menu moves the bubble to that display. The preview stays on screen after the menu closes, so it can be positioned; × on the bubble or the Camera toggle hides it.
 
+### 5.2a Screen annotation (while recording)
+- A pencil button in the recording control bar (or ⌥⇧A) opens a compact vertical toolbox, Zoom-style. Its tools are Mouse, Pen, Highlighter, Arrow, Box, Oval, Text and Laser pointer. It also has 6 colors, 3 line widths, a **Fade** toggle (drawings vanish after 4 s), Undo, Clear and Close.
+- Drawings appear **in the video**. They live on a transparent canvas over the recorded display, which the capture includes like the camera bubble. The toolbox, control bar and teleprompter stay out of the video.
+- **Mouse** (or Esc) lets clicks through to your apps, so you can switch between demoing and drawing. ⌘Z / ⇧⌘Z undo and redo; ⌥⇧C clears.
+- The laser pointer leaves a glowing trail that disappears in about a second. Shift constrains boxes and ovals to squares and circles.
+- Lightweight by design: no selection, moving or editing of existing drawings, and drawings aren't saved separately. They're part of the video, and the canvas is wiped when recording ends.
+
 ### 5.3 Teleprompter
 - A panel under the menu bar near the camera, with adjustable font size, spoken words dimmed and the next word highlighted.
 - Voice-follow: it compares the last ~5 recognized words to the script by characters, so split or merged words and misheard names still match. It holds position when nothing matches and limits jumps when there's little speech.

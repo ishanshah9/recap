@@ -105,7 +105,7 @@ struct MenuBarContent: View {
                 .tint(.red)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-                Text("⌥⇧R start/stop · ⌥⇧P pause").font(.caption).foregroundStyle(.secondary)
+                Text("⌥⇧R start/stop · ⌥⇧P pause · ⌥⇧A draw").font(.caption).foregroundStyle(.secondary)
             }
 
             Divider()

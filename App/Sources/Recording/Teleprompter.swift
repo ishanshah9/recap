@@ -198,6 +198,8 @@ final class TeleprompterWindow {
     func show(on screen: NSScreen) {
         let size = CGSize(width: min(720, screen.visibleFrame.width * 0.6), height: 220)
         let panel = FloatingPanel(rootView: TeleprompterView(model: model), size: size)
+        // Stays clickable above the annotation canvas.
+        panel.level = AnnotationController.controlsLevel
         let visible = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8))
         panel.orderFrontRegardless()
