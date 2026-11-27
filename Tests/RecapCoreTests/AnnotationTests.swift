@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(CoreGraphics)
+// On Apple platforms CGRect(x:y:width:height:) and friends live here, not in Foundation.
+import CoreGraphics
+#endif
 import Testing
 @testable import RecapCore
 
