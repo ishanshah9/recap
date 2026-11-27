@@ -385,7 +385,7 @@ final class RecordingCoordinator {
     }
 
     private func showControlBar(on screen: NSScreen) {
-        let size = CGSize(width: 300, height: 52)
+        let size = CGSize(width: 320, height: 52)
         let panel = FloatingPanel(rootView: ControlBarView(coordinator: self), size: size)
         panel.level = AnnotationController.controlsLevel
         panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.minY + 24))
@@ -416,6 +416,7 @@ struct ControlBarView: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            DragGrip(vertical: true)
             Circle()
                 .fill(coordinator.phase == .paused ? Color.orange : Color.red)
                 .frame(width: 10, height: 10)
@@ -444,7 +445,8 @@ struct ControlBarView: View {
         .buttonStyle(.plain)
         .font(.title3)
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
+        .padding(.leading, 10)
+        .padding(.trailing, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.8), in: Capsule())
     }

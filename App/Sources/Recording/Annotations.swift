@@ -66,6 +66,7 @@ final class AnnotationController {
     func detach() {
         fadeTimer?.invalidate()
         fadeTimer = nil
+        rememberToolboxPosition()
         toolboxPanel?.orderOut(nil)
         toolboxPanel = nil
         isToolboxVisible = false
@@ -86,20 +87,41 @@ final class AnnotationController {
         isToolboxVisible ? hideToolbox() : showToolbox()
     }
 
+    static let toolboxSize = CGSize(width: 88, height: 352)
+    private static let originKey = "annotationToolboxOrigin"
+
     func showToolbox() {
         guard let canvasPanel, toolboxPanel == nil else { return }
-        let size = CGSize(width: 52, height: 470)
+        let size = Self.toolboxSize
         let panel = FloatingPanel(rootView: AnnotationToolbox(controller: self), size: size)
         panel.level = Self.controlsLevel
-        let screen = canvasPanel.frame
-        panel.setFrameOrigin(NSPoint(x: screen.minX + 16, y: screen.midY - size.height / 2))
+        panel.setFrameOrigin(toolboxOrigin(size: size, canvas: canvasPanel.frame))
         panel.orderFrontRegardless()
         toolboxPanel = panel
         isToolboxVisible = true
         if tool == .mouse { tool = .pen }
     }
 
+    /// Where the user last left the toolbox, if that's still fully on a
+    /// screen's usable area; otherwise the left edge of the recorded screen,
+    /// clear of the Dock and menu bar.
+    private func toolboxOrigin(size: CGSize, canvas: NSRect) -> NSPoint {
+        if let saved = UserDefaults.standard.string(forKey: Self.originKey).map(NSPointFromString) {
+            let frame = NSRect(origin: saved, size: size)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.contains(frame) }) { return saved }
+        }
+        let screen = NSScreen.screens.first { $0.frame == canvas } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? canvas
+        return NSPoint(x: visible.minX + 16, y: visible.midY - size.height / 2)
+    }
+
+    private func rememberToolboxPosition() {
+        guard let origin = toolboxPanel?.frame.origin else { return }
+        UserDefaults.standard.set(NSStringFromPoint(origin), forKey: Self.originKey)
+    }
+
     func hideToolbox() {
+        rememberToolboxPosition()
         toolboxPanel?.orderOut(nil)
         toolboxPanel = nil
         isToolboxVisible = false
@@ -420,49 +442,72 @@ struct AnnotationToolbox: View {
         ToolButton(tool: .laser, symbol: "wand.and.rays", help: "Laser pointer (fades by itself)"),
     ]
 
+    private let twoColumns = [GridItem(.fixed(32), spacing: 4), GridItem(.fixed(32), spacing: 4)]
+    private let threeColumns = Array(repeating: GridItem(.fixed(20), spacing: 6), count: 3)
+
     var body: some View {
-        VStack(spacing: 6) {
-            ForEach(tools) { item in
-                Button { controller.tool = item.tool } label: {
-                    Image(systemName: item.symbol).frame(width: 28, height: 26)
-                }
-                .help(item.help)
-                .background(controller.tool == item.tool ? Color.white.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
-            }
-            Divider().frame(width: 28).overlay(Color.white.opacity(0.3))
-            ForEach(AnnotationColor.palette, id: \.self) { c in
-                Button { controller.color = c; if !controller.tool.draws { controller.tool = .pen } } label: {
-                    Circle()
-                        .fill(Color(.sRGB, red: c.red, green: c.green, blue: c.blue))
-                        .frame(width: 16, height: 16)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: controller.color == c ? 2.5 : 0.5))
+        VStack(spacing: 8) {
+            DragGrip()
+
+            LazyVGrid(columns: twoColumns, spacing: 4) {
+                ForEach(tools) { item in
+                    Button { controller.tool = item.tool } label: {
+                        Image(systemName: item.symbol).frame(width: 32, height: 28)
+                    }
+                    .help(item.help)
+                    .background(controller.tool == item.tool ? Color.white.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 }
             }
-            Divider().frame(width: 28).overlay(Color.white.opacity(0.3))
-            ForEach(AnnotationController.widths, id: \.self) { w in
-                Button { controller.width = w } label: {
-                    Capsule().fill(.white).frame(width: 18, height: w).frame(width: 28, height: 14)
+
+            separator
+
+            LazyVGrid(columns: threeColumns, spacing: 6) {
+                ForEach(AnnotationColor.palette, id: \.self) { c in
+                    Button { controller.color = c; if !controller.tool.draws { controller.tool = .pen } } label: {
+                        Circle()
+                            .fill(Color(.sRGB, red: c.red, green: c.green, blue: c.blue))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().strokeBorder(.white, lineWidth: controller.color == c ? 2.5 : 0.5))
+                    }
                 }
-                .help("Line width")
-                .background(controller.width == w ? Color.white.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 4))
             }
-            Divider().frame(width: 28).overlay(Color.white.opacity(0.3))
-            Toggle(isOn: $controller.fade) { Image(systemName: "timer") }
-                .toggleStyle(.button)
-                .help("Fade drawings after \(Int(AnnotationController.fadeLifetime)) seconds")
-            Button { controller.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                .help("Undo (⌘Z)")
-                .disabled(!controller.store.canUndo)
-            Button { controller.clear() } label: { Image(systemName: "trash") }
-                .help("Clear all (⌥⇧C)")
-            Button { controller.hideToolbox() } label: { Image(systemName: "xmark") }
-                .help("Close the toolbox (⌥⇧A to reopen)")
+
+            separator
+
+            HStack(spacing: 4) {
+                ForEach(AnnotationController.widths, id: \.self) { w in
+                    Button { controller.width = w } label: {
+                        Circle().fill(.white).frame(width: w + 3, height: w + 3).frame(width: 20, height: 20)
+                    }
+                    .help("Line width")
+                    .background(controller.width == w ? Color.white.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                }
+            }
+
+            separator
+
+            LazyVGrid(columns: twoColumns, spacing: 4) {
+                Toggle(isOn: $controller.fade) { Image(systemName: "timer").frame(width: 32, height: 24) }
+                    .toggleStyle(.button)
+                    .help("Fade drawings after \(Int(AnnotationController.fadeLifetime)) seconds")
+                Button { controller.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 32, height: 24) }
+                    .help("Undo (⌘Z)")
+                    .disabled(!controller.store.canUndo)
+                Button { controller.clear() } label: { Image(systemName: "trash").frame(width: 32, height: 24) }
+                    .help("Clear all (⌥⇧C)")
+                Button { controller.hideToolbox() } label: { Image(systemName: "xmark").frame(width: 32, height: 24) }
+                    .help("Close the toolbox (⌥⇧A to reopen)")
+            }
         }
         .buttonStyle(.plain)
         .font(.system(size: 14, weight: .medium))
         .foregroundStyle(.white)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var separator: some View {
+        Rectangle().fill(.white.opacity(0.25)).frame(width: 64, height: 1)
     }
 }

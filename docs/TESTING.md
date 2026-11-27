@@ -27,6 +27,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] A 3-2-1 countdown appears. The teleprompter shows under the menu bar and highlights words as you read them aloud.
 - [ ] Say "um" a couple of times and pause for 3 seconds once.
 - [ ] Press ⌥⇧P to pause, then again to resume.
+- [ ] The toolbox opens on the left of the recorded screen, clear of the Dock. Drag it by the ••• grip at its top; it reopens where you left it. The control bar has a grip on its left too.
 - [ ] **Draw on screen:** click the pencil in the control bar (or ⌥⇧A). Try Pen, Highlighter, Arrow, Box, Text and the Laser; change color and width; ⌘Z undoes. Switch to **Mouse** (or Esc) and click an app: clicks go through. Turn on **Fade** and draw: it vanishes after ~4 s. ⌥⇧C clears.
 - [ ] Press ⌥⇧R to finish. In the video, the drawings appear; the toolbox and control bar don't.
 
