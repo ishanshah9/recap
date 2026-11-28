@@ -25,6 +25,8 @@ In Xcode, set your team under **Signing & Capabilities** for both targets (or se
 
 On first launch, macOS asks for Screen Recording, Camera, Microphone and Speech Recognition permission. After granting Screen Recording, quit and reopen Recap once, because macOS requires it.
 
+To run Recap without Xcode, copy it into Applications: see [docs/INSTALL.md](docs/INSTALL.md).
+
 The first transcription downloads the WhisperKit model (a few hundred MB), which takes a minute.
 
 ## Tests
