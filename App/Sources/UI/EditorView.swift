@@ -15,6 +15,7 @@ struct EditorView: View {
     @State private var busy: String?
     @State private var error: String?
     @State private var sharing = false
+    @State private var publishing = false
     @State private var timeObserver: Any?
     @State private var rebuildTask: Task<Void, Never>?
 
@@ -51,6 +52,10 @@ struct EditorView: View {
                 .toolbar { toolbar(rec) }
                 .sheet(isPresented: $sharing) {
                     ShareSheet(recordingID: rec.id, needsExport: needsExport) { needsExport = false }
+                        .environment(model)
+                }
+                .sheet(isPresented: $publishing) {
+                    PublishSheet(recordingID: rec.id)
                         .environment(model)
                 }
             } else {
@@ -147,6 +152,15 @@ struct EditorView: View {
 
     @ToolbarContentBuilder private func toolbar(_ rec: Recording) -> some ToolbarContent {
         ToolbarItemGroup {
+            Button {
+                persist()
+                publishing = true
+            } label: {
+                Label("Publish", systemImage: "play.rectangle.on.rectangle")
+            }
+            .help("Export for YouTube, Shorts, X or LinkedIn")
+            .disabled(rec.rawDuration <= 0)
+
             Button {
                 Task { await generate() }
             } label: {

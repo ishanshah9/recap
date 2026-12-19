@@ -26,13 +26,43 @@ struct MenuBarContent: View {
                 }
 
                 Picker("Record", selection: Binding(
-                    get: { recorder.region != nil },
-                    set: { partial in partial ? recorder.selectArea() : recorder.useFullScreen() }
+                    get: { recorder.isCameraOnly ? 2 : (recorder.region != nil ? 1 : 0) },
+                    set: { mode in
+                        switch mode {
+                        case 1:
+                            recorder.setCameraOnly(nil)
+                            recorder.selectArea()
+                        case 2:
+                            recorder.setCameraOnly(recorder.options.preferredCameraAspect ?? .vertical)
+                        default:
+                            recorder.setCameraOnly(nil)
+                            recorder.useFullScreen()
+                        }
+                    }
                 )) {
-                    Text("Full screen").tag(false)
-                    Text("Part of screen").tag(true)
+                    Text("Full screen").tag(0)
+                    Text("Part of screen").tag(1)
+                    Text("Camera only").tag(2)
                 }
                 .pickerStyle(.segmented)
+
+                if recorder.isCameraOnly {
+                    Picker("Shape", selection: Binding(
+                        get: { recorder.options.cameraOnlyAspect ?? .vertical },
+                        set: { recorder.setCameraOnly($0) }
+                    )) {
+                        ForEach(VideoAspect.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Records just you, at \((recorder.options.cameraOnlyAspect ?? .vertical).label). 1080p, with your camera effects.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Picker("Area shape", selection: $recorder.options.regionAspect) {
+                        Text("Free").tag(VideoAspect?.none)
+                        ForEach(VideoAspect.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                    }
+                    .help("Lock Part of screen to a shape, e.g. 9:16 for Shorts")
+                }
                 if let region = recorder.region {
                     HStack {
                         Text("Area: \(Int(region.rect.width)) × \(Int(region.rect.height))")
@@ -42,18 +72,22 @@ struct MenuBarContent: View {
                     }
                 }
 
-                Toggle("Include camera", isOn: $recorder.options.cameraEnabled)
-                if recorder.options.cameraEnabled {
+                if !recorder.isCameraOnly {
+                    Toggle("Include camera", isOn: $recorder.options.cameraEnabled)
+                }
+                if recorder.options.cameraEnabled || recorder.isCameraOnly {
                     Picker("Camera", selection: $recorder.options.cameraID) {
                         Text("Default").tag(String?.none)
                         ForEach(CameraController.cameras, id: \.uniqueID) { Text($0.localizedName).tag(Optional($0.uniqueID)) }
                     }
                     .labelsHidden()
-                    Picker("Shape", selection: $recorder.options.shape) {
-                        ForEach(BubbleShape.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                    if !recorder.isCameraOnly {
+                        Picker("Shape", selection: $recorder.options.shape) {
+                            ForEach(BubbleShape.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                     Picker("Size", selection: $recorder.options.size) {
                         ForEach(BubbleSize.allCases) { Text($0.rawValue.capitalized).tag($0) }
                     }
@@ -67,15 +101,26 @@ struct MenuBarContent: View {
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
-                    Text("Drag the camera anywhere. It's only in the video while it's inside the screen or area being recorded.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        openWindow(id: WindowID.effects)
+                        NSApp.activate()
+                    } label: {
+                        Label("Camera effects…", systemImage: "camera.filters").frame(maxWidth: .infinity)
+                    }
+                    .help("Background, touch up, low light, studio light")
+                    if !recorder.isCameraOnly {
+                        Text("Drag the camera anywhere. It's only in the video while it's inside the screen or area being recorded.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 Picker("Microphone", selection: $recorder.options.microphoneID) {
                     Text("Default").tag(String?.none)
                     ForEach(RecordingCoordinator.microphones, id: \.uniqueID) { Text($0.localizedName).tag(Optional($0.uniqueID)) }
                 }
-                Toggle("Record system audio", isOn: $recorder.options.captureSystemAudio)
+                if !recorder.isCameraOnly {
+                    Toggle("Record system audio", isOn: $recorder.options.captureSystemAudio)
+                }
 
                 Divider()
                 Toggle("Teleprompter", isOn: $recorder.options.teleprompterEnabled)
@@ -118,7 +163,7 @@ struct MenuBarContent: View {
             .buttonStyle(.borderless)
         }
         .padding(16)
-        .frame(width: 340)
+        .frame(width: 390)
         .task {
             WindowOpener.openWindow = openWindow
             displays = (try? await RecordingCoordinator.displays()) ?? []

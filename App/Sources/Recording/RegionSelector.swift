@@ -1,4 +1,5 @@
 import AppKit
+import RecapCore
 import SwiftUI
 
 /// Part of a display to record, in that display's points with a top-left
@@ -37,7 +38,7 @@ final class RegionSelector {
     private var window: SelectionWindow?
     private var completion: ((CaptureRegion?) -> Void)?
 
-    func begin(on screen: NSScreen, displayID: CGDirectDisplayID, previous: CaptureRegion?, completion: @escaping (CaptureRegion?) -> Void) {
+    func begin(on screen: NSScreen, displayID: CGDirectDisplayID, previous: CaptureRegion?, aspect: VideoAspect? = nil, completion: @escaping (CaptureRegion?) -> Void) {
         self.completion = completion
         let view = SelectionView(frame: NSRect(origin: .zero, size: screen.frame.size))
         if let previous, previous.displayID == displayID {
@@ -46,6 +47,8 @@ final class RegionSelector {
                 width: previous.rect.width, height: previous.rect.height
             )
         }
+        // After restoring the previous area, so it snaps to the shape.
+        view.aspect = aspect
         view.onFinish = { [weak self] rect in
             self?.finish(rect.map { CaptureRegion(displayID: displayID, viewRect: $0, screenHeight: screen.frame.height) })
         }
@@ -80,6 +83,10 @@ private final class SelectionWindow: NSWindow {
 
 private final class SelectionView: NSView {
     var selection: NSRect?
+    /// Locks the selection to a shape, e.g. 9:16 for Shorts. Keys 1–5 change it.
+    var aspect: VideoAspect? {
+        didSet { refitSelection(); needsDisplay = true }
+    }
     var onFinish: ((NSRect?) -> Void)?
     private var dragStart: NSPoint?
 
@@ -104,18 +111,19 @@ private final class SelectionView: NSView {
             ]
             label.draw(at: NSPoint(x: selection.minX + 4, y: max(4, selection.minY - 20)), withAttributes: attrs)
         }
+        let shape = "Shape: \(aspect?.rawValue ?? "Free")  (1 Free · 2 9:16 · 3 16:9 · 4 1:1 · 5 4:5)"
         let hint = (selection == nil
-            ? "Drag to select the area to record  ·  Esc to cancel"
-            : "Drag to select a new area  ·  Return to use this one  ·  Esc to cancel") as NSString
+            ? "Drag to select the area to record  ·  Esc to cancel\n\(shape)"
+            : "Drag to select a new area  ·  Return to use this one  ·  Esc to cancel\n\(shape)") as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
             .foregroundColor: NSColor.white,
         ]
         let size = hint.size(withAttributes: attrs)
-        let pill = NSRect(x: bounds.midX - size.width / 2 - 14, y: bounds.maxY - 90, width: size.width + 28, height: size.height + 14)
+        let pill = NSRect(x: bounds.midX - size.width / 2 - 14, y: bounds.maxY - 110, width: size.width + 28, height: size.height + 14)
         NSColor.black.withAlphaComponent(0.7).setFill()
         NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-        hint.draw(at: NSPoint(x: pill.minX + 14, y: pill.minY + 7), withAttributes: attrs)
+        hint.draw(in: pill.insetBy(dx: 14, dy: 7), withAttributes: attrs)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -127,8 +135,12 @@ private final class SelectionView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let start = dragStart else { return }
         let p = convert(event.locationInWindow, from: nil)
-        selection = NSRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
-            .intersection(bounds)
+        if let aspect {
+            selection = Self.constrained(from: start, to: p, ratio: CGFloat(aspect.ratio), in: bounds)
+        } else {
+            selection = NSRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
+                .intersection(bounds)
+        }
         needsDisplay = true
     }
 
@@ -143,7 +155,37 @@ private final class SelectionView: NSView {
         onFinish?(selection)
     }
 
+    /// A rectangle of width/height `ratio` from `start` toward `p`, kept on screen.
+    static func constrained(from start: NSPoint, to p: NSPoint, ratio: CGFloat, in bounds: NSRect) -> NSRect {
+        var w = abs(p.x - start.x), h = abs(p.y - start.y)
+        if w / max(h, 1) > ratio { w = h * ratio } else { h = w / ratio }
+        let right = p.x >= start.x, up = p.y >= start.y
+        let roomW = right ? bounds.maxX - start.x : start.x - bounds.minX
+        let roomH = up ? bounds.maxY - start.y : start.y - bounds.minY
+        let fit = min(1, roomW / max(w, 1), roomH / max(h, 1))
+        w *= fit
+        h *= fit
+        return NSRect(x: right ? start.x : start.x - w, y: up ? start.y : start.y - h, width: w, height: h)
+    }
+
+    /// Reshapes an existing selection around its center when the shape changes.
+    private func refitSelection() {
+        guard let aspect, let current = selection else { return }
+        let r = CGFloat(aspect.ratio)
+        var w = current.width, h = current.height
+        if w / h > r { w = h * r } else { h = w / r }
+        var rect = NSRect(x: current.midX - w / 2, y: current.midY - h / 2, width: w, height: h)
+        rect.origin.x = min(max(bounds.minX, rect.origin.x), bounds.maxX - w)
+        rect.origin.y = min(max(bounds.minY, rect.origin.y), bounds.maxY - h)
+        selection = rect
+    }
+
     override func keyDown(with event: NSEvent) {
+        let shapes: [UInt16: VideoAspect?] = [18: nil, 19: .vertical, 20: .landscape, 21: .square, 23: .portrait]
+        if let picked = shapes[event.keyCode] {
+            aspect = picked
+            return
+        }
         switch event.keyCode {
         case 53: onFinish?(nil)                                      // Esc
         case 36, 76: if let selection { onFinish?(selection) }       // Return, Enter

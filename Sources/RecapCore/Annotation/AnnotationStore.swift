@@ -20,7 +20,7 @@ public enum AnnotationTool: String, CaseIterable, Sendable {
     public var draws: Bool { self != .mouse }
 }
 
-public struct AnnotationColor: Hashable, Sendable {
+public struct AnnotationColor: Codable, Hashable, Sendable {
     public var red: Double
     public var green: Double
     public var blue: Double

@@ -5,7 +5,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 ## 1. Build
 
 1. Unzip `recap.zip`, then `cd recap` in Terminal.
-2. Run `swift test`. You should see 42 tests pass.
+2. Run `swift test`. You should see 52 tests pass.
 3. Run `./scripts/bootstrap.sh`, then `open Recap.xcodeproj`.
 4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
 5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
@@ -31,6 +31,11 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] **Draw on screen:** click the pencil in the control bar (or ⌥⇧A). Try Pen, Highlighter, Arrow, Box, Text and the Laser; change color and width; ⌘Z undoes. Switch to **Mouse** (or Esc) and click an app: clicks go through. Turn on **Fade** and draw: it vanishes after ~4 s. ⌥⇧C clears.
 - [ ] Press ⌥⇧R to finish. In the video, the drawings appear; the toolbox and control bar don't.
 
+## 3b. Camera effects and Camera only
+- [ ] Menu → **Camera effects…**: the preview shows your camera at its real resolution (e.g. "Camera: 1920×1080"). Try Blur, a gradient and your own image; Touch up; Low light Auto in a dim room; Studio light; Warmth; Looks. Changes show live in the bubble too.
+- [ ] **Record → Camera only → 9:16**: a vertical preview appears on the right. Move side to side; it follows your face. Record 20 s with AirPods as the mic; the editor plays a 1080×1920 video with sound and a transcript.
+- [ ] **Part of screen** with **Area shape 9:16**: the selection is locked vertical. Keys 1–5 switch shape.
+
 ## 4. Process and edit
 
 - [ ] The editor opens and shows "Transcribing…". The first run downloads the Whisper model, which takes 1–3 minutes.
@@ -39,6 +44,10 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] The teleprompter, control bar and countdown are **not** in the video; the camera bubble **is**.
 - [ ] Drag the trim handles, then press **Save** to re-export.
 - [ ] Add an Anthropic key (Settings → AI), then click ✨ **Write title & summary**.
+
+## 4b. Publish
+- [ ] In the editor, click **Publish**. A vertical recording picks **YouTube Shorts** automatically. Check the size estimate and warnings, then **Export…** with captions on. You get `… (YouTube Shorts).mp4` at 1080×1920 and an `.srt` next to it.
+- [ ] Export a landscape recording for **YouTube** at **High**; it's 1920×1080 at about 8 Mbps. Pick **Shorts** for it and a warning appears.
 
 ## 5. Share
 

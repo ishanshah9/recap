@@ -43,6 +43,8 @@ public struct RecapSettings: Codable, Hashable, Sendable {
     // Recording
     public var countdownSeconds: Int = 3
     public var autoRemoveFillers: Bool = false
+    /// Background, touch-up and lighting for the webcam.
+    public var cameraEffects = CameraEffects()
     public var fillerOptions: FillerOptions = FillerOptions()
 
     // Sharing
@@ -123,6 +125,7 @@ public struct RecapSettings: Codable, Hashable, Sendable {
         transcriptionLanguage = try? c.decodeIfPresent(String.self, forKey: .transcriptionLanguage)
         read(.countdownSeconds, &countdownSeconds)
         read(.autoRemoveFillers, &autoRemoveFillers)
+        read(.cameraEffects, &cameraEffects)
         read(.fillerOptions, &fillerOptions)
         read(.defaultShareMethod, &defaultShareMethod)
         driveFolderID = try? c.decodeIfPresent(String.self, forKey: .driveFolderID)

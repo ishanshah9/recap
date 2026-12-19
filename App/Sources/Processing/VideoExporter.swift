@@ -52,16 +52,156 @@ enum VideoExporter {
         return Built(composition: composition, audioMix: params.isEmpty ? nil : mix)
     }
 
-    /// Exports an H.264 MP4 (plays inline in Slack, Google Chat and Discord).
+    /// The small MP4 shared to chat (plays inline in Slack, Google Chat and Discord).
     static func export(source: URL, edits: EditDecisionList, layout: CaptureLayout, to output: URL) async throws {
+        _ = try await export(source: source, edits: edits, layout: layout, to: output, progress: nil, spec: { size in
+            OutputSpec.make(for: .chat, quality: .standard, sourceSize: size)
+        })
+    }
+
+    /// Size of the recorded picture, after any rotation.
+    static func videoSize(of url: URL) async throws -> CGSize {
+        guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { throw ExportError.noVideoTrack }
+        let natural = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
+        let r = CGRect(origin: .zero, size: natural).applying(transform)
+        return CGSize(width: abs(r.width), height: abs(r.height))
+    }
+
+    /// Re-encodes the edited recording as H.264/AAC MP4 with the bitrate and
+    /// size `makeSpec` picks for the source size. Scales to fit (never
+    /// squashing a vertical video) and puts the index at the front so
+    /// uploads can start playing before they finish.
+    @discardableResult
+    static func export(
+        source: URL, edits: EditDecisionList, layout: CaptureLayout, to output: URL,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        spec makeSpec: (CGSize) -> OutputSpec
+    ) async throws -> OutputSpec {
         let built = try await composition(source: source, edits: edits, layout: layout)
-        try? FileManager.default.removeItem(at: output)
-        guard let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPreset1920x1080) else {
-            throw ExportError.sessionFailed
+        let comp = built.composition
+        guard let videoTrack = try await comp.loadTracks(withMediaType: .video).first else { throw ExportError.noVideoTrack }
+        let natural = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        let oriented = CGRect(origin: .zero, size: natural).applying(transform)
+        let sourceSize = CGSize(width: abs(oriented.width), height: abs(oriented.height))
+        let spec = makeSpec(sourceSize)
+        let renderSize = spec.size
+        let duration = try await comp.load(.duration)
+
+        // Scale the (upright) picture to fill the output size.
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        let scale = min(renderSize.width / sourceSize.width, renderSize.height / sourceSize.height)
+        let upright = transform.concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+        layer.setTransform(upright.concatenating(CGAffineTransform(scaleX: scale, y: scale)), at: .zero)
+        instruction.layerInstructions = [layer]
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = renderSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(spec.frameRate))
+        videoComposition.instructions = [instruction]
+
+        let reader = try AVAssetReader(asset: comp)
+        let videoOut = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        videoOut.videoComposition = videoComposition
+        videoOut.alwaysCopiesSampleData = false
+        reader.add(videoOut)
+
+        var audioOut: AVAssetReaderAudioMixOutput?
+        let audioTracks = try await comp.loadTracks(withMediaType: .audio)
+        if !audioTracks.isEmpty {
+            let out = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ])
+            out.audioMix = built.audioMix
+            if reader.canAdd(out) {
+                reader.add(out)
+                audioOut = out
+            }
         }
-        session.audioMix = built.audioMix
-        session.shouldOptimizeForNetworkUse = true
-        try await session.export(to: output, as: .mp4)
+
+        try? FileManager.default.removeItem(at: output)
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: spec.width,
+            AVVideoHeightKey: spec.height,
+            AVVideoColorPropertiesKey: CameraRecordingEngine.rec709,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: spec.videoBitrate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+                AVVideoMaxKeyFrameIntervalKey: spec.frameRate * 2,
+                AVVideoExpectedSourceFrameRateKey: spec.frameRate,
+            ] as [String: Any],
+        ])
+        writer.add(videoIn)
+        var audioIn: AVAssetWriterInput?
+        if audioOut != nil {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: spec.audioBitrate,
+            ])
+            writer.add(input)
+            audioIn = input
+        }
+
+        guard reader.startReading() else { throw reader.error ?? ExportError.sessionFailed }
+        guard writer.startWriting() else { throw writer.error ?? ExportError.sessionFailed }
+        writer.startSession(atSourceTime: .zero)
+
+        let total = max(duration.seconds, 0.001)
+        async let videoDone: Void = pump(videoOut, into: videoIn, label: "video") { buffer in
+            progress?(min(1, buffer.presentationTimeStamp.seconds / total))
+        }
+        if let audioOut, let audioIn {
+            await pump(audioOut, into: audioIn, label: "audio", onSample: nil)
+        }
+        await videoDone
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw reader.error ?? ExportError.sessionFailed
+        }
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? ExportError.sessionFailed }
+        progress?(1)
+        return spec
+    }
+
+    /// Copies samples from a reader output to a writer input as fast as the
+    /// writer accepts them.
+    private static func pump(
+        _ output: AVAssetReaderOutput, into input: AVAssetWriterInput, label: String,
+        onSample: ((CMSampleBuffer) -> Void)?
+    ) async {
+        final class State: @unchecked Sendable { var done = false }
+        let state = State()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            input.requestMediaDataWhenReady(on: DispatchQueue(label: "app.recap.export.\(label)")) {
+                while input.isReadyForMoreMediaData, !state.done {
+                    if let buffer = output.copyNextSampleBuffer(), input.append(buffer) {
+                        onSample?(buffer)
+                    } else {
+                        state.done = true
+                        input.markAsFinished()
+                        cont.resume()
+                    }
+                }
+            }
+        }
     }
 
     /// Writes just the microphone track as M4A, for transcription.

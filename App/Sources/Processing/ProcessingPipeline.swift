@@ -23,14 +23,20 @@ enum ProcessingPipeline {
 
             if layout.hasMicrophone {
                 status("Transcribing…")
-                let audio = dir.appendingPathComponent("mic.m4a")
-                try await VideoExporter.exportMicrophoneAudio(source: raw, layout: layout, to: audio)
-                rec.transcript = try await Transcriber.shared.transcribe(
-                    audio: audio, model: model.settings.whisperModel, language: model.settings.transcriptionLanguage
-                )
-                try? FileManager.default.removeItem(at: audio)
-                if model.settings.autoRemoveFillers, let transcript = rec.transcript {
-                    rec.cuts = FillerDetector.detect(in: transcript, duration: rec.rawDuration, options: model.settings.fillerOptions).map(\.range)
+                // A transcription problem (no audio, model download failed)
+                // shouldn't stop the video from being exported.
+                do {
+                    let audio = dir.appendingPathComponent("mic.m4a")
+                    try await VideoExporter.exportMicrophoneAudio(source: raw, layout: layout, to: audio)
+                    rec.transcript = try await Transcriber.shared.transcribe(
+                        audio: audio, model: model.settings.whisperModel, language: model.settings.transcriptionLanguage
+                    )
+                    try? FileManager.default.removeItem(at: audio)
+                    if model.settings.autoRemoveFillers, let transcript = rec.transcript {
+                        rec.cuts = FillerDetector.detect(in: transcript, duration: rec.rawDuration, options: model.settings.fillerOptions).map(\.range)
+                    }
+                } catch {
+                    rec.lastError = "Transcription failed: \(error.localizedDescription)"
                 }
                 model.save(rec)
             }

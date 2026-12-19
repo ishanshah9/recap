@@ -27,6 +27,8 @@ On first launch, macOS asks for Screen Recording, Camera, Microphone and Speech 
 
 To run Recap without Xcode, copy it into Applications: see [docs/INSTALL.md](docs/INSTALL.md).
 
+Making videos for YouTube, Shorts, X or LinkedIn: see [docs/CREATOR.md](docs/CREATOR.md).
+
 The first transcription downloads the WhisperKit model (a few hundred MB), which takes a minute.
 
 ## Tests

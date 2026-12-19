@@ -16,7 +16,10 @@ final class AppModel {
 
     private(set) var recordings: [Recording] = []
     var settings: RecapSettings {
-        didSet { try? settingsStore.save(settings) }
+        didSet {
+            try? settingsStore.save(settings)
+            if settings.cameraEffects != oldValue.cameraEffects { recorder.camera.effects = settings.cameraEffects }
+        }
     }
     /// Recording ids currently being transcribed/exported/summarized, with a status line.
     var processing: [String: String] = [:]
@@ -26,6 +29,7 @@ final class AppModel {
 
     private init() {
         settings = settingsStore.load()
+        recorder.camera.effects = settings.cameraEffects
         watchLibrary()
     }
 

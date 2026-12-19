@@ -32,6 +32,12 @@ struct RecapApp: App {
         }
         .defaultSize(width: 1200, height: 780)
 
+        Window("Camera Effects", id: WindowID.effects) {
+            CameraEffectsView()
+                .environment(model)
+        }
+        .windowResizability(.contentSize)
+
         Settings {
             SettingsView()
                 .environment(model)
@@ -42,6 +48,7 @@ struct RecapApp: App {
 enum WindowID {
     static let library = "library"
     static let editor = "editor"
+    static let effects = "effects"
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

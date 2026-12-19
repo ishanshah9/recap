@@ -1,23 +1,31 @@
 import AppKit
 import Observation
+import RecapCore
 import SwiftUI
 
 @Observable
 final class BubbleState {
     var shape: BubbleShape
     var size: BubbleSize
+    /// Camera only: the bubble becomes a framed preview of the video.
+    var studioAspect: VideoAspect?
     /// Hover controls are hidden while recording because the bubble is captured.
     var isRecording = false
 
-    init(shape: BubbleShape, size: BubbleSize) {
+    init(shape: BubbleShape, size: BubbleSize, studioAspect: VideoAspect? = nil) {
         self.shape = shape
         self.size = size
+        self.studioAspect = studioAspect
     }
 
     var frameSize: CGSize {
+        if let studioAspect {
+            let long = size.studioLongSide, r = CGFloat(studioAspect.ratio)
+            return r >= 1 ? CGSize(width: long, height: (long / r).rounded()) : CGSize(width: (long * r).rounded(), height: long)
+        }
         switch shape {
-        case .circle, .roundedSquare: CGSize(width: size.width, height: size.width)
-        case .cutout: CGSize(width: size.width, height: size.width * 4 / 3)
+        case .circle, .roundedSquare: return CGSize(width: size.width, height: size.width)
+        case .cutout: return CGSize(width: size.width, height: size.width * 4 / 3)
         }
     }
 }
@@ -27,13 +35,16 @@ final class BubbleState {
 /// window there, which the capture includes).
 @MainActor
 final class CameraBubble {
-    let camera = CameraController()
+    let camera: CameraController
     let state: BubbleState
     private(set) var panel: FloatingPanel<CameraBubbleView>?
+    private var acquired = false
 
-    init(shape: BubbleShape, size: BubbleSize) {
-        state = BubbleState(shape: shape, size: size)
+    init(camera: CameraController, shape: BubbleShape, size: BubbleSize, studioAspect: VideoAspect? = nil) {
+        self.camera = camera
+        state = BubbleState(shape: shape, size: size, studioAspect: studioAspect)
         camera.shape = shape
+        camera.studioAspect = studioAspect
     }
 
     var windowNumber: Int? { panel?.windowNumber }
@@ -45,7 +56,8 @@ final class CameraBubble {
     /// Shows the bubble at `origin` if that's on a screen, else in the
     /// bottom-left corner of `screen`, like Loom.
     func show(on screen: NSScreen, at origin: NSPoint? = nil, cameraID: String?) throws {
-        try camera.start(deviceID: cameraID)
+        try camera.acquire(deviceID: cameraID)
+        acquired = true
         let view = CameraBubbleView(
             state: state, camera: camera,
             onLayoutChange: { [weak self] in self?.resize() },
@@ -55,6 +67,10 @@ final class CameraBubble {
         let size = state.frameSize
         if let origin, NSScreen.screens.contains(where: { $0.frame.intersects(NSRect(origin: origin, size: size)) }) {
             panel.setFrameOrigin(origin)
+        } else if state.studioAspect != nil {
+            // The Camera only preview goes on the right, clear of the teleprompter.
+            let visible = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: visible.maxX - size.width - 32, y: visible.midY - size.height / 2))
         } else {
             let visible = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(x: visible.minX + 32, y: visible.minY + 32))
@@ -82,7 +98,9 @@ final class CameraBubble {
     }
 
     func hide() {
-        camera.stop()
+        if acquired { camera.release() }
+        acquired = false
+        camera.studioAspect = nil
         panel?.orderOut(nil)
         panel = nil
     }
@@ -110,13 +128,13 @@ struct CameraBubbleView: View {
             // Fully transparent pixels don't take clicks, so in cutout mode the
             // cleared background would be impossible to grab. A near-invisible
             // fill keeps the whole frame draggable before recording starts.
-            if state.shape == .cutout && !state.isRecording {
+            if state.shape == .cutout && state.studioAspect == nil && !state.isRecording {
                 Rectangle().fill(.black.opacity(hovering ? 0.12 : 0.01))
             }
             LayerView(layer: camera.layer)
                 .clipShape(clipShape)
                 .overlay(border)
-                .shadow(color: .black.opacity(state.shape == .cutout ? 0 : 0.35), radius: 8, y: 3)
+                .shadow(color: .black.opacity(state.shape == .cutout && state.studioAspect == nil ? 0 : 0.35), radius: 8, y: 3)
 
             if hovering && !state.isRecording {
                 controls.padding(8)
@@ -142,6 +160,7 @@ struct CameraBubbleView: View {
     }
 
     private var clipShape: AnyShape {
+        if state.studioAspect != nil { return AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
         switch state.shape {
         case .circle: AnyShape(Circle())
         case .roundedSquare: AnyShape(RoundedRectangle(cornerRadius: state.size.width * 0.12, style: .continuous))
@@ -150,6 +169,16 @@ struct CameraBubbleView: View {
     }
 
     @ViewBuilder private var border: some View {
+        if state.studioAspect != nil {
+            // Red while recording: this preview is what the video shows.
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(state.isRecording ? Color.red : .white.opacity(0.7), lineWidth: state.isRecording ? 3 : 1.5)
+        } else {
+            shapeBorder
+        }
+    }
+
+    @ViewBuilder private var shapeBorder: some View {
         switch state.shape {
         case .circle: Circle().strokeBorder(.white.opacity(0.9), lineWidth: 3)
         case .roundedSquare: RoundedRectangle(cornerRadius: state.size.width * 0.12, style: .continuous).strokeBorder(.white.opacity(0.9), lineWidth: 3)
@@ -159,15 +188,17 @@ struct CameraBubbleView: View {
 
     private var controls: some View {
         HStack(spacing: 4) {
-            ForEach(BubbleShape.allCases) { shape in
-                Button { state.shape = shape } label: {
-                    Image(systemName: shape.symbol).frame(width: 22, height: 22)
+            if state.studioAspect == nil {
+                ForEach(BubbleShape.allCases) { shape in
+                    Button { state.shape = shape } label: {
+                        Image(systemName: shape.symbol).frame(width: 22, height: 22)
+                    }
+                    .help(shape.label)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(state.shape == shape ? Color.accentColor : .white)
                 }
-                .help(shape.label)
-                .buttonStyle(.plain)
-                .foregroundStyle(state.shape == shape ? Color.accentColor : .white)
+                Divider().frame(height: 16)
             }
-            Divider().frame(height: 16)
             ForEach(BubbleSize.allCases) { size in
                 Button { state.size = size } label: {
                     Text(size.rawValue.prefix(1).uppercased()).font(.caption.bold()).frame(width: 18, height: 22)
@@ -185,13 +216,20 @@ struct CameraBubbleView: View {
 /// Hosts a CALayer whose contents the camera controller updates.
 struct LayerView: NSViewRepresentable {
     let layer: CALayer
+    /// Dragging the picture moves its window (the camera bubble).
+    var movesWindow = true
 
-    func makeNSView(context: Context) -> LayerHostView { LayerHostView(hosted: layer) }
+    func makeNSView(context: Context) -> LayerHostView {
+        let view = LayerHostView(hosted: layer)
+        view.movesWindow = movesWindow
+        return view
+    }
     func updateNSView(_ view: LayerHostView, context: Context) {}
 }
 
 final class LayerHostView: NSView {
     let hosted: CALayer
+    var movesWindow = true
 
     init(hosted: CALayer) {
         self.hosted = hosted
@@ -204,10 +242,10 @@ final class LayerHostView: NSView {
 
     // Dragging anywhere on the camera image moves the bubble, including
     // across displays.
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { movesWindow }
 
     override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
+        if movesWindow { window?.performDrag(with: event) } else { super.mouseDown(with: event) }
     }
 
     override func layout() {

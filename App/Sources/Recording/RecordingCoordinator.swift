@@ -16,6 +16,12 @@ struct RecordingOptions: Codable, Equatable {
     var script = ""
     /// The last area picked with "Part of screen", offered again next time.
     var lastRegion: CaptureRegion?
+    /// Shape to lock "Part of screen" to (nil = free).
+    var regionAspect: VideoAspect?
+    /// Set when recording just the camera (no screen), at this shape.
+    var cameraOnlyAspect: VideoAspect?
+    /// Remembered shape for Camera only, so switching back keeps it.
+    var preferredCameraAspect: VideoAspect?
 
     static let key = "recordingOptions"
 
@@ -63,7 +69,13 @@ final class RecordingCoordinator {
     /// On-screen drawing while recording (pen, arrows, laser…).
     let annotations = AnnotationController()
 
-    private var engine: ScreenCaptureEngine?
+    /// The webcam, shared by the bubble and the effects window.
+    let camera = CameraController()
+
+    /// Recording just the camera, at `options.cameraOnlyAspect`.
+    var isCameraOnly: Bool { options.cameraOnlyAspect != nil }
+
+    private var engine: (any RecordingEngine)?
     private var bubble: CameraBubble?
     private var teleprompter: TeleprompterWindow?
     private var speech: LiveSpeechFollower?
@@ -97,7 +109,7 @@ final class RecordingCoordinator {
     /// recording. It stays up after the menu closes (so it can be dragged to
     /// another display) until closed with its × or the Camera toggle.
     func showPreview() {
-        guard options.cameraEnabled, bubble == nil, let screen = targetScreen else { return }
+        guard options.cameraEnabled || isCameraOnly, bubble == nil, let screen = targetScreen else { return }
         let bubble = makeBubble()
         do {
             try bubble.show(on: screen, at: bubbleOrigin(on: screen), cameraID: options.cameraID)
@@ -142,7 +154,7 @@ final class RecordingCoordinator {
     func selectArea() {
         guard phase == .idle, let screen = targetScreen, let displayID = targetDisplayID else { return }
         regionOutline.hide()
-        regionSelector.begin(on: screen, displayID: displayID, previous: region ?? options.lastRegion) { [weak self] picked in
+        regionSelector.begin(on: screen, displayID: displayID, previous: region ?? options.lastRegion, aspect: options.regionAspect) { [weak self] picked in
             guard let self else { return }
             if let picked {
                 self.region = picked
@@ -179,9 +191,21 @@ final class RecordingCoordinator {
     }
 
     private func makeBubble() -> CameraBubble {
-        let bubble = CameraBubble(shape: options.shape, size: options.size)
+        let bubble = CameraBubble(camera: camera, shape: options.shape, size: options.size, studioAspect: options.cameraOnlyAspect)
         bubble.onClose = { [weak self] in self?.hidePreview() }
         return bubble
+    }
+
+    /// Switches between screen recording and Camera only (or changes the
+    /// Camera only shape); an open preview is rebuilt to match.
+    func setCameraOnly(_ aspect: VideoAspect?) {
+        guard phase == .idle else { return }
+        options.cameraOnlyAspect = aspect
+        if let aspect { options.preferredCameraAspect = aspect; useFullScreen() }
+        if bubble != nil {
+            hidePreview()
+            showPreview()
+        }
     }
 
     func updatePreviewStyle() {
@@ -214,9 +238,15 @@ final class RecordingCoordinator {
                   let screen = NSScreen.with(displayID: display.displayID) ?? NSScreen.main
             else { throw CaptureError.noDisplay }
 
+            // Camera only always shows the framed preview; rebuild a bubble
+            // left over from screen mode.
+            if isCameraOnly, let b = bubble, b.state.studioAspect != options.cameraOnlyAspect {
+                b.hide()
+                bubble = nil
+            }
             // An existing bubble stays wherever the user put it: in the video
             // if it's on this display, not if it's on another one.
-            if options.cameraEnabled, bubble == nil {
+            if options.cameraEnabled || isCameraOnly, bubble == nil {
                 let b = makeBubble()
                 try b.show(on: screen, at: bubbleOrigin(on: screen), cameraID: options.cameraID)
                 bubble = b
@@ -241,9 +271,22 @@ final class RecordingCoordinator {
             // The drawing canvas must exist before the capture starts so it
             // can be included in the video. It lets clicks through until a
             // drawing tool is picked.
-            annotations.attach(to: screen)
+            if !isCameraOnly { annotations.attach(to: screen) }
 
             try await runCountdown(on: screen)
+
+            let micID = options.microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
+            if let aspect = options.cameraOnlyAspect {
+                let recording = try AppModel.shared.library.create(script: teleprompter == nil ? nil : script)
+                recordingID = recording.id
+                let engine = CameraRecordingEngine()
+                let speech = self.speech
+                engine.onMicrophoneBuffer = { buffer in speech?.append(buffer) }
+                try engine.start(camera: camera, aspect: aspect, microphoneID: micID, to: AppModel.shared.library.rawVideoURL(for: recording.id))
+                self.engine = engine
+                beginRecordingUI(on: screen)
+                return
+            }
 
             // Exclude every Recap window from the capture except the camera bubble.
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -262,7 +305,6 @@ final class RecordingCoordinator {
                 self?.error = error.localizedDescription
                 Task { await self?.stop() }
             }
-            let micID = options.microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
             // Only the chosen area is recorded; the camera shows up in the
             // video only while it's inside that area.
             let area = region?.displayID == display.displayID ? region?.rect : nil
@@ -273,18 +315,21 @@ final class RecordingCoordinator {
             ), to: AppModel.shared.library.rawVideoURL(for: recording.id))
             self.engine = engine
             if area != nil { showRegionOutline(recording: true) }
-
-            speech?.start()
-            bubble?.setRecording(true)
-            showControlBar(on: screen)
-            phase = .recording
-            accumulated = 0
-            segmentStart = Date()
-            startTimer()
+            beginRecordingUI(on: screen)
         } catch {
             self.error = error.localizedDescription
             await tearDown(deleteRecording: true)
         }
+    }
+
+    private func beginRecordingUI(on screen: NSScreen) {
+        speech?.start()
+        bubble?.setRecording(true)
+        showControlBar(on: screen)
+        phase = .recording
+        accumulated = 0
+        segmentStart = Date()
+        startTimer()
     }
 
     func togglePause() {
@@ -428,11 +473,13 @@ struct ControlBarView: View {
                 Image(systemName: coordinator.phase == .paused ? "play.fill" : "pause.fill")
             }
             .help("Pause / resume (⌥⇧P)")
-            Button { coordinator.annotations.toggleToolbox() } label: {
-                Image(systemName: "pencil.tip.crop.circle")
-                    .foregroundStyle(coordinator.annotations.isToolboxVisible ? Color.accentColor : .white)
+            if !coordinator.isCameraOnly {
+                Button { coordinator.annotations.toggleToolbox() } label: {
+                    Image(systemName: "pencil.tip.crop.circle")
+                        .foregroundStyle(coordinator.annotations.isToolboxVisible ? Color.accentColor : .white)
+                }
+                .help("Draw on screen (⌥⇧A)")
             }
-            .help("Draw on screen (⌥⇧A)")
             Button { Task { await coordinator.stop() } } label: {
                 Image(systemName: "stop.fill").foregroundStyle(.red)
             }

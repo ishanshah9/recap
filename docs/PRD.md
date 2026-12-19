@@ -73,6 +73,26 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - The laser pointer leaves a glowing trail that disappears in about a second. Shift constrains boxes and ovals to squares and circles.
 - Lightweight by design: no selection, moving or editing of existing drawings, and drawings aren't saved separately. They're part of the video, and the canvas is wiped when recording ends.
 
+### 5.2b Camera quality and effects
+- The webcam runs at its best mode up to 1080p30 (was 720p).
+- Zoom-style effects, live in a **Camera Effects** window with preview:
+  - Background (blur ×2, 5 gradients, color, image)
+  - Touch up (skin smoothing on detected faces)
+  - Low-light adjustment (Auto/Manual, with noise reduction)
+  - Studio light (face key light plus vignette)
+  - Warmth and looks (Natural/Warm/Cool/Vivid/Film/Mono)
+  - Mirror toggle
+- Effects are applied in Core Image and Vision on the camera queue, and affect both the bubble and Camera only recordings.
+- **Camera only** recording (9:16, 16:9, 1:1, 4:5) writes the processed webcam picture and the mic straight to the file at 1080 on the short side, with face-following auto-framing. No screen is captured.
+- **Part of screen** can be locked to these shapes, for vertical screen Shorts.
+
+### 5.2c Publishing
+- **Publish** in the editor exports H.264/AAC MP4 for YouTube, Shorts, X or LinkedIn from the original recording plus edits.
+- It fits the platform's resolution box (1080p; 1440p for YouTube at Best) without distorting vertical video, and sets the bitrate (~5/8/16 Mbps). The index goes at the front of the file.
+- It shows the estimated file size and platform warnings (Shorts must be vertical and ≤3 min; X ≤2:20 and 512 MB; LinkedIn ≤15 min).
+- It can also write an `.srt` captions file from the transcript.
+- The chat copy (`final.mp4`) uses the same encoder with a smaller preset, which fixes vertical videos being shrunk by the old 1920×1080 preset.
+
 ### 5.3 Teleprompter
 - A panel under the menu bar near the camera, with adjustable font size, spoken words dimmed and the next word highlighted.
 - Voice-follow: it compares the last ~5 recognized words to the script by characters, so split or merged words and misheard names still match. It holds position when nothing matches and limits jumps when there's little speech.
