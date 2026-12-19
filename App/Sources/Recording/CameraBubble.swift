@@ -162,9 +162,9 @@ struct CameraBubbleView: View {
     private var clipShape: AnyShape {
         if state.studioAspect != nil { return AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
         switch state.shape {
-        case .circle: AnyShape(Circle())
-        case .roundedSquare: AnyShape(RoundedRectangle(cornerRadius: state.size.width * 0.12, style: .continuous))
-        case .cutout: AnyShape(Rectangle())
+        case .circle: return AnyShape(Circle())
+        case .roundedSquare: return AnyShape(RoundedRectangle(cornerRadius: state.size.width * 0.12, style: .continuous))
+        case .cutout: return AnyShape(Rectangle())
         }
     }
 
