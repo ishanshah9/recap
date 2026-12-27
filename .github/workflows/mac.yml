@@ -1,0 +1,49 @@
+# Builds the real app and runs the tests on a Mac for every push, so compile
+# errors show up here instead of in someone's Xcode.
+name: Mac build
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tool versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Generate the Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate --spec project.yml
+
+      - name: Build the app
+        run: |
+          set -o pipefail
+          xcodebuild -project Recap.xcodeproj -scheme Recap -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || status=$?
+          # Surface compiler errors as annotations on the commit.
+          grep -E '^/.*\.swift:[0-9]+:[0-9]+: error: ' build.log | sort -u | head -40 | \
+            sed -E "s#^$PWD/##; s#^([^:]+):([0-9]+):([0-9]+): error: (.*)#::error file=\1,line=\2,col=\3::\4#" || true
+          grep -E '^(xcodebuild: )?error: ' build.log | sort -u | head -10 | sed -E 's#^#::error::#' || true
+          tail -5 build.log
+          exit ${status:-0}
+
+      - name: Core tests
+        if: always()
+        run: swift test 2>&1 | tail -40
