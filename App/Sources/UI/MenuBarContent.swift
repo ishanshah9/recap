@@ -171,6 +171,7 @@ struct MenuBarContent: View {
             if displays.isEmpty { recorder.error = CaptureError.permissionDenied.localizedDescription }
         }
         .onChange(of: recorder.options.displayID) { recorder.displayChanged() }
+        .onChange(of: recorder.options.cameraID) { recorder.cameraChanged() }
         .onChange(of: recorder.options.shape) { recorder.updatePreviewStyle() }
         .onChange(of: recorder.options.size) { recorder.updatePreviewStyle() }
         .onChange(of: recorder.options.cameraEnabled) { _, on in if !on { recorder.hidePreview() } }

@@ -132,12 +132,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     let status = CameraStatus()
 
     private let session = AVCaptureSession()
+    /// Everything that starts, stops or changes the session runs here, one
+    /// step at a time. Starting or stopping it in the middle of a change
+    /// makes AVFoundation throw, which would crash Recap.
+    private let sessionQueue = DispatchQueue(label: "app.recap.camera-session", qos: .userInitiated)
+    /// Frames are delivered and processed here.
     private let queue = DispatchQueue(label: "app.recap.camera", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "app.recap.camera-audio", qos: .userInitiated)
     private let renderer = CameraEffectsRenderer()
     private let studioPool = BufferPool()
     private var device: AVCaptureDevice?
-    private var measured = (size: CGSize.zero, frames: 0, since: CFAbsoluteTimeGetCurrent())
+    /// Used only on `queue`. `dropped` frames came from the camera while
+    /// Recap was still busy with an earlier one.
+    private var measured = (size: CGSize.zero, frames: 0, dropped: 0, since: CFAbsoluteTimeGetCurrent())
     private var cropRect: CGRect?
     private var users = 0
     private var deviceID: String?
@@ -165,23 +172,31 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Starts the camera (or switches device) and counts a user. Call on the main thread.
     func acquire(deviceID: String?) throws {
         if users == 0 || deviceID != self.deviceID {
-            try configure(deviceID: deviceID)
+            let device = try sessionQueue.sync { try configure(deviceID: deviceID) }
+            self.deviceID = deviceID
+            status.formats = Self.formats(of: device)
         }
         users += 1
-        if !session.isRunning { queue.async { self.startSession() } }
+        sessionQueue.async { if !self.session.isRunning { self.startSession() } }
     }
 
     /// Applies a newly picked camera mode.
     private func restart() {
-        queue.async {
+        sessionQueue.async {
+            // Not running yet: it picks up the new mode when it starts.
+            guard self.session.isRunning else { return }
             self.session.stopRunning()
-            self.renderer.reset()
-            self.cropRect = nil
+            self.queue.async { self.renderer.reset() }
             self.startSession()
         }
     }
 
+    /// Call on `sessionQueue`.
     private func startSession() {
+        queue.async {
+            self.cropRect = nil
+            self.measured.size = .zero
+        }
         withCameraMode { self.session.startRunning() }
     }
 
@@ -200,22 +215,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func release() {
         users = max(0, users - 1)
         guard users == 0 else { return }
-        queue.async { self.session.stopRunning() }
+        sessionQueue.async { self.session.stopRunning() }
     }
 
-    private func configure(deviceID: String?) throws {
+    /// Call on `sessionQueue`, then start the session.
+    private func configure(deviceID: String?) throws -> AVCaptureDevice {
         guard let device = deviceID.flatMap(AVCaptureDevice.init(uniqueID:)) ?? AVCaptureDevice.default(for: .video) else {
             throw CameraError.noCamera
         }
+        // Before touching the session, so a camera that can't be opened
+        // leaves the current one running.
+        let input = try AVCaptureDeviceInput(device: device)
+        if session.isRunning { session.stopRunning() }
+
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .high
         for input in session.inputs where input !== audioInput { session.removeInput(input) }
         for output in session.outputs where output !== audioOutput { session.removeOutput(output) }
 
-        let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw CameraError.noCamera }
         session.addInput(input)
+        if device.uniqueID != self.device?.uniqueID { queue.async { self.renderer.reset() } }
         self.device = device
 
         let output = AVCaptureVideoDataOutput()
@@ -224,11 +245,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         output.setSampleBufferDelegate(self, queue: queue)
         guard session.canAddOutput(output) else { throw CameraError.noCamera }
         session.addOutput(output)
-        self.deviceID = deviceID
-        status.formats = Self.formats(of: device)
-        resetFraming()
-        // A switch while running: the session reconfigures itself on commit.
-        if session.isRunning { restart() }
+        return device
     }
 
     /// The camera's smooth modes, largest first, for the settings menu.
@@ -261,6 +278,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Adds the microphone to the camera session so Camera only recordings
     /// get audio on the same clock as the video.
     func addMicrophone(deviceID: String?) throws {
+        try sessionQueue.sync { try connectMicrophone(deviceID: deviceID) }
+    }
+
+    private func connectMicrophone(deviceID: String?) throws {
         guard audioInput == nil else { return }
         guard let mic = deviceID.flatMap(AVCaptureDevice.init(uniqueID:)) ?? AVCaptureDevice.default(for: .audio) else {
             throw CameraError.noMicrophone
@@ -293,14 +314,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     func removeMicrophone() {
-        withCameraMode {
-            session.beginConfiguration()
-            if let audioInput { session.removeInput(audioInput) }
-            if let audioOutput { session.removeOutput(audioOutput) }
-            session.commitConfiguration()
+        sessionQueue.sync {
+            guard audioInput != nil || audioOutput != nil else { return }
+            withCameraMode {
+                session.beginConfiguration()
+                if let audioInput { session.removeInput(audioInput) }
+                if let audioOutput { session.removeOutput(audioOutput) }
+                session.commitConfiguration()
+            }
+            audioInput = nil
+            audioOutput = nil
         }
-        audioInput = nil
-        audioOutput = nil
     }
 
     private func resetFraming() {
@@ -365,8 +389,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
 
         guard let cg = displayImage(image, target, longSide: cfg.displayLongSide) else { return }
-        // The effects window shows the same picture, at its own size.
-        let full = cfg.previewEnabled ? displayImage(processed.image, extent, longSide: 960) : nil
+        // The effects window shows the same picture, at its own size. For
+        // Camera only it's already rendered, so don't do that work twice.
+        let full = cfg.previewEnabled ? displayImage(cfg.studioAspect == nil ? processed.image : image, extent, longSide: 960) : nil
         renderer.finished(milliseconds: (CFAbsoluteTimeGetCurrent() - started) * 1000)
         DispatchQueue.main.async {
             CATransaction.begin()
@@ -385,19 +410,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return renderer.context.createCGImage(small, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: VideoColor.sRGB)
     }
 
+    /// Late frames are skipped, but the camera did deliver them.
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        measured.dropped += 1
+    }
+
     /// Counts frames and notes their size, so the settings can show what the
     /// camera really does rather than what was asked for.
     private func measure(_ buffer: CVPixelBuffer) {
         let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-        if size != measured.size { measured = (size, 0, CFAbsoluteTimeGetCurrent()) }
+        if size != measured.size { measured = (size, 0, 0, CFAbsoluteTimeGetCurrent()) }
         measured.frames += 1
         let elapsed = CFAbsoluteTimeGetCurrent() - measured.since
         guard elapsed >= 2 else { return }
-        let rate = Double(measured.frames) / elapsed
-        measured = (size, 0, CFAbsoluteTimeGetCurrent())
+        let rate = Double(measured.frames + measured.dropped) / elapsed, used = Double(measured.frames) / elapsed
+        measured = (size, 0, 0, CFAbsoluteTimeGetCurrent())
         DispatchQueue.main.async {
             self.status.resolution = size
             self.status.frameRate = rate
+            self.status.usedFrameRate = used
         }
     }
 
@@ -423,7 +454,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 @Observable
 final class CameraStatus {
     var resolution: CGSize?
+    /// Frames the camera sends each second.
     var frameRate: Double?
+    /// How many of those Recap has time to process.
+    var usedFrameRate: Double?
     var formats: [CameraFormat] = []
 }
 

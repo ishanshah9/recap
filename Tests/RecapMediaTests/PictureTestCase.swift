@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import ImageIO
 import RecapCore
 import Vision
 import XCTest
@@ -109,28 +110,34 @@ class PictureTestCase: XCTestCase {
         { frame, _ in .init(crop: frame, size: size, mirror: false) }
     }
 
-    func record(_ image: CIImage, size: CGSize, to url: URL, space: CGColorSpace = VideoColor.videoSpace) async throws {
+    /// Writes a still scene the way Recap's recorders do: the camera's in the
+    /// video's colors, or `asScreen` in sRGB with the labels
+    /// ScreenCaptureKit adds. `beforeFinishing` runs with the file still open.
+    func record(_ image: CIImage, size: CGSize, to url: URL, frames: Int = 60, asScreen: Bool = false, beforeFinishing: () async throws -> Void = {}) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        writer.movieFragmentInterval = VideoExporter.fragmentInterval
+        var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
-            AVVideoColorPropertiesKey: VideoColor.rec709,
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: OutputSpec.captureBitrate(width: Int(size.width), height: Int(size.height), frameRate: 30)],
-        ])
+        ]
+        if !asScreen { settings[AVVideoColorPropertiesKey] = VideoColor.rec709 }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
         XCTAssertTrue(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
         let b = ImageTools.makeBuffer(size)!
-        context.render(image, to: b, bounds: CGRect(origin: .zero, size: size), colorSpace: space)
+        context.render(image, to: b, bounds: CGRect(origin: .zero, size: size), colorSpace: asScreen ? VideoColor.sRGB : VideoColor.videoSpace)
         for (key, value) in [
             (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
-            (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+            (kCVImageBufferTransferFunctionKey, asScreen ? kCVImageBufferTransferFunction_sRGB : kCVImageBufferTransferFunction_ITU_R_709_2),
             (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
         ] { CVBufferSetAttachment(b, key, value, .shouldPropagate) }
-        for i in 0..<60 {
+        for i in 0..<frames {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertTrue(adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30)))
         }
+        try await beforeFinishing()
         input.markAsFinished()
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed)

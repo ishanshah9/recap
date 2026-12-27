@@ -21,6 +21,8 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
     let layout = CaptureLayout(hasSystemAudio: false, hasMicrophone: true)
     /// Microphone buffers, for the teleprompter's voice-follow.
     var onMicrophoneBuffer: (@Sendable (CMSampleBuffer) -> Void)?
+    /// Called on the main queue if the file can't be written any more (disk full).
+    var onStopWithError: ((Error) -> Void)?
 
     private let queue = DispatchQueue(label: "app.recap.camera-writer", qos: .userInitiated)
     private weak var camera: CameraController?
@@ -39,6 +41,7 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
     private var lastPTS = CMTime.invalid
     private var lastVideoPTS = CMTime.invalid
     private var lastAudioPTS = CMTime.invalid
+    private var failureReported = false
 
     @MainActor
     func start(camera: CameraController, aspect: VideoAspect, microphoneID: String?, to url: URL) throws {
@@ -74,6 +77,7 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
         ])
         audio.expectsMediaDataInRealTime = true
         writer.add(audio)
+        writer.movieFragmentInterval = VideoExporter.fragmentInterval
 
         guard writer.startWriting() else { throw writer.error ?? CaptureError.writerFailed }
         self.writer = writer
@@ -108,6 +112,11 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
                 guard let writer = self.writer, self.sessionStarted else {
                     self.writer?.cancelWriting()
                     return cont.resume(throwing: CaptureError.noFrames)
+                }
+                // Already failed, e.g. the disk filled up. Finishing it now
+                // would raise an exception.
+                guard writer.status == .writing else {
+                    return cont.resume(throwing: writer.error ?? CaptureError.writerFailed)
                 }
                 self.videoInput?.markAsFinished()
                 self.audioInput?.markAsFinished()
@@ -148,6 +157,11 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
     }
 
     private func appendVideo(_ buffer: CVPixelBuffer, at pts: CMTime) {
+        if let writer, writer.status == .failed, !failureReported {
+            failureReported = true
+            let error = writer.error ?? CaptureError.writerFailed
+            DispatchQueue.main.async { self.onStopWithError?(error) }
+        }
         guard let writer, writer.status == .writing, !paused, let videoInput, let adaptor,
               CVPixelBufferGetWidth(buffer) == Int(outputSize.width), CVPixelBufferGetHeight(buffer) == Int(outputSize.height)
         else { return }

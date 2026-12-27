@@ -5,7 +5,7 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 ## 1. Build
 
 1. Unzip `recap.zip`, then `cd recap` in Terminal.
-2. Run `swift test`. You should see 55 tests pass.
+2. Run `swift test`. You should see 56 tests pass.
 3. Run `./scripts/bootstrap.sh`, then `open Recap.xcodeproj`.
 4. Wait for "Resolving packages" to finish (WhisperKit and the MCP SDK download).
 5. Select the **Recap** target → **Signing & Capabilities** → choose your Team. Do the same for **RecapMCP**.
@@ -35,6 +35,8 @@ Work through this in order. If a step fails, copy the exact error (Xcode's Issue
 - [ ] Menu → **Camera effects…**: after a couple of seconds the line under the preview says what the camera is really delivering (e.g. "Your camera is delivering 1920×1080 at 30 fps"). Try Blur, a gradient and your own image; Touch up; Low light Auto in a dim room; Studio light; Warmth; Looks. Changes show live in the bubble too.
 - [ ] **Record → Camera only → 9:16**: a vertical preview appears on the right. Move side to side; it follows your face. Record 20 s with AirPods as the mic; the editor plays a 1080×1920 video with sound and a transcript.
 - [ ] **Picture quality, before and after:** in the same seat and light, record 20 s of **Camera only → 9:16** in the old app (Applications) and in the new build (Xcode). Publish both at **High** and compare them side by side: skin detail, grain on the wall behind you, and the outline around your hair with a background on.
+- [ ] With the camera showing, switch **Record** between Full screen and Camera only a few times quickly, and pick another camera if you have one. The picture comes back each time.
+- [ ] Record 20 s, then force-quit Recap (⌥⌘Esc). Open it again: the recording is in the library, missing at most the last few seconds.
 - [ ] **Part of screen** with **Area shape 9:16**: the selection is locked vertical. Keys 1–5 switch shape.
 
 ## 4. Process and edit

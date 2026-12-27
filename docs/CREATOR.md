@@ -24,7 +24,7 @@ Menu → **Camera effects…** opens a live preview. Changes apply right away to
 - **Keep me centered:** Camera only follows your face.
 - **Picture size:** Recap uses the largest size your webcam can deliver at 30 fps, up to 4K. If that looks blocky, pick the next size down: some cheap webcams stretch a smaller picture to reach a big number.
 
-The line under the preview shows what the camera is really delivering, measured from its frames. It warns you when that's below 1080p, or slow enough to look choppy.
+The line under the preview shows what the camera is really delivering, measured from its frames. It warns you when that's below 1080p, slow enough to look choppy, or more than your Mac can process with the effects you've turned on.
 
 ### Check your webcam in one minute
 1. Open **Camera effects…** and read the line under the preview.
@@ -55,6 +55,8 @@ In the editor, click **Publish**:
 5. **Open YouTube / X / LinkedIn** takes you to the upload page.
 
 Typical sizes at **High**: a 60-second 1080×1920 Short is about 75 MB; a 10-minute 1080p tutorial is about 780 MB. **Smaller file** is a bit over half of that.
+
+Recap also keeps the original recording, so you can export again later. That's up to about 90 MB a minute at 1080p, 150 at 1440p and 225 at 4K. To free the space, right-click a recording in Recap and choose **Delete…**.
 
 Judge quality from the **Publish** file, not from the video Recap shares to chat, which is kept small on purpose.
 

@@ -158,9 +158,10 @@ public struct OutputSpec: Hashable, Sendable {
 
     /// Bitrate for the original recording. It gets re-encoded for each
     /// platform, so it should lose as little as possible: about 12 Mbps at
-    /// 1080p and 20 at 1440p, in HEVC.
+    /// 1080p, 20 at 1440p and 30 at 4K, in HEVC. More wouldn't show in the
+    /// exports (at most 1440p) and would fill the disk.
     public static func captureBitrate(width: Int, height: Int, frameRate: Int) -> Int {
-        min(60_000_000, max(12_000_000, Int(0.18 * Double(width * height * frameRate))))
+        min(30_000_000, max(12_000_000, Int(0.18 * Double(width * height * frameRate))))
     }
 
     private static func even(_ v: Double) -> Int {

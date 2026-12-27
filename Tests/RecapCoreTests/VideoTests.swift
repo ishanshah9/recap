@@ -135,6 +135,12 @@ import Testing
         #expect(CameraFormat.best(of: [formats[2], formats[4]]) == 0)
     }
 
+    @Test func originalsKeepQualityWithoutFillingTheDisk() {
+        #expect(OutputSpec.captureBitrate(width: 1080, height: 1920, frameRate: 30) == 12_000_000)
+        #expect((19_000_000...21_000_000).contains(OutputSpec.captureBitrate(width: 2560, height: 1440, frameRate: 30)))
+        #expect(OutputSpec.captureBitrate(width: 3840, height: 2160, frameRate: 30) == 30_000_000)
+    }
+
     @Test func slowMacsGiveUpGrainRemoval() {
         var fast = ProcessingBudget()
         for _ in 0..<500 { fast.record(milliseconds: 15) }
