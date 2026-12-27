@@ -61,7 +61,7 @@ final class AppModel {
     }
 
     /// Recordings left mid-processing by a quit or crash get processed again.
-    /// A recording whose capture never finished can't be recovered.
+    /// One that was cut off while recording is saved up to that point.
     func resumeInterruptedProcessing() {
         for rec in recordings where processing[rec.id] == nil {
             let hasVideo = FileManager.default.fileExists(atPath: library.rawVideoURL(for: rec.id).path)
@@ -69,13 +69,24 @@ final class AppModel {
             case .processing where hasVideo && rec.rawDuration > 0:
                 ProcessingPipeline.run(recordingID: rec.id)
             case .recording:
-                var failed = rec
-                failed.status = .failed
-                failed.lastError = "Recap quit before this recording finished."
-                save(failed)
+                Task { await recover(rec) }
             default:
                 break
             }
+        }
+    }
+
+    private func recover(_ interrupted: Recording) async {
+        var rec = interrupted
+        if let duration = await VideoExporter.playableDuration(of: library.rawVideoURL(for: rec.id)) {
+            rec.rawDuration = duration
+            rec.status = .processing
+            save(rec)
+            ProcessingPipeline.run(recordingID: rec.id)
+        } else {
+            rec.status = .failed
+            rec.lastError = "Recap quit before this recording finished."
+            save(rec)
         }
     }
 

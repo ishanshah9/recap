@@ -42,7 +42,7 @@ final class CameraEffectsRenderer {
     private let visionPool = BufferPool()
     private let maskPool = BufferPool(format: kCVPixelFormatType_OneComponent8)
     private var previousMask: (image: CIImage, framing: Framing)?
-    /// What this Mac can manage in real time; kept while Recap is open.
+    /// What this Mac can manage in real time with the current camera mode.
     private var budget = ProcessingBudget()
     private var exposure = ExposureController()
     private var curve: (ev: Double, data: Data)?
@@ -58,6 +58,7 @@ final class CameraEffectsRenderer {
         faces = []
         personBox = nil
         exposure = ExposureController()
+        budget = ProcessingBudget()
     }
 
     /// `framing` is asked where to crop, given the camera's full frame and
@@ -337,7 +338,7 @@ final class CameraEffectsRenderer {
         case .image(let path):
             let key = "i\(path)-\(Int(extent.width))x\(Int(extent.height))"
             if let background, background.key == key { return background.image }
-            guard let source = CIImage(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+            guard let source = Self.photo(at: path) else { return nil }
             // Fill the frame, centered.
             let crop = StudioFraming.crop(frame: source.extent, ratio: extent.width / extent.height, focus: nil)
             let filled = ImageTools.resample(source, crop: crop, to: extent.size)
@@ -348,6 +349,12 @@ final class CameraEffectsRenderer {
             background = (key, img)
             return img
         }
+    }
+
+    /// A picture file, turned the way it's meant to be seen. Phones often
+    /// store photos sideways with a note to rotate them.
+    static func photo(at path: String) -> CIImage? {
+        CIImage(contentsOf: URL(fileURLWithPath: path), options: [.applyOrientationProperty: true])
     }
 
     /// Blurs the room without you in it, so your outline doesn't glow.

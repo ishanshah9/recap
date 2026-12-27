@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import ImageIO
 import RecapCore
 import Vision
 import XCTest
@@ -65,23 +66,40 @@ final class CameraPictureTests: PictureTestCase {
         XCTAssertGreaterThan(p, 36)
     }
 
-    /// A 9:16 crop from a 1080p webcam, enlarged to 1080×1920.
-    func testVerticalCropIsSharperThanBefore() {
-        let big = scene(CGSize(width: 1080, height: 1920))
-        // What a webcam would see of it: the same scene at 607×1080.
+    /// A 9:16 crop from a 1080p webcam, enlarged to 1080×1920, against the
+    /// plain way of scaling it.
+    func testVerticalCropIsCloserToTheRealPicture() {
+        let big = scene(CGSize(width: 1080, height: 1920)), size = big.extent.size
         let camera = CGSize(width: 1920, height: 1080), crop = CGRect(x: 600, y: 0, width: 607.5, height: 1080)
-        let seen = ImageTools.resample(big, crop: big.extent, to: CGSize(width: 608, height: 1080))
+        // What a webcam would see of it, lined up exactly with the crop; a
+        // fraction of a pixel off would hide the difference being measured.
+        let seen = ImageTools.resample(big, crop: big.extent, to: crop.size)
             .transformed(by: CGAffineTransform(translationX: 600, y: 0)).composited(over: gray(0.4, camera))
         let input = buffer(seen, camera)
-        let out = CameraEffectsRenderer().process(input, effects: { var e = CameraEffects(); e.lowLight = .off; return e }(), wantMask: false, wantFaces: false) { _, _ in
-            .init(crop: crop, size: CGSize(width: 1080, height: 1920), mirror: false)
+        var e = CameraEffects(); e.lowLight = .off
+        let out = CameraEffectsRenderer().process(input, effects: e, wantMask: false, wantFaces: false) { _, _ in
+            .init(crop: crop, size: size, mirror: false)
         }.image
-        let old = CIImage(cvPixelBuffer: input).cropped(to: crop).transformed(by: CGAffineTransform(translationX: -600, y: 0))
-            .transformed(by: CGAffineTransform(scaleX: 1080 / 607.5, y: 1920 / 1080)).cropped(to: big.extent)
-        let size = big.extent.size, reference = pixels(big, size)
-        report("vertical crop PSNR old \(psnr(pixels(old, size), reference)) new \(psnr(pixels(out, size), reference)); detail real \(detail(reference, width: 1080)) old \(detail(pixels(old, size), width: 1080)) new \(detail(pixels(out, size), width: 1080))")
-        XCTAssertGreaterThan(detail(pixels(out, size), width: 1080), detail(pixels(old, size), width: 1080))
-        save(old, "vertical-old"); save(out, "vertical-new")
+        // The Natural look adds a little color; give the others the same.
+        func natural(_ i: CIImage) -> CIImage { let v = CIFilter.vibrance(); v.inputImage = i; v.amount = 0.15; return v.outputImage! }
+        let plain = natural(CIImage(cvPixelBuffer: input).cropped(to: crop).transformed(by: CGAffineTransform(translationX: -600, y: 0))
+            .transformed(by: CGAffineTransform(scaleX: 1920 / 1080, y: 1920 / 1080)).cropped(to: big.extent))
+        let reference = pixels(natural(big), size), before = pixels(plain, size), after = pixels(out, size)
+        report("vertical crop PSNR plain \(psnr(before, reference)) new \(psnr(after, reference)); detail real \(detail(reference, width: 1080)) plain \(detail(before, width: 1080)) new \(detail(after, width: 1080))")
+        XCTAssertGreaterThan(psnr(after, reference), psnr(before, reference))
+        XCTAssertGreaterThan(detail(after, width: 1080), detail(before, width: 1080))
+        save(plain, "vertical-old"); save(out, "vertical-new")
+    }
+
+    /// Phone photos are often stored sideways.
+    func testBackgroundPhotosAreUpright() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("recap-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let stored = context.createCGImage(gray(0.5, CGSize(width: 400, height: 300)), from: CGRect(x: 0, y: 0, width: 400, height: 300))!
+        let file = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(file, stored, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(file))
+        XCTAssertEqual(CameraEffectsRenderer.photo(at: url.path)?.extent, CGRect(x: 0, y: 0, width: 300, height: 400))
     }
 }
 
@@ -223,5 +241,52 @@ final class ExportTests: PictureTestCase {
             XCTAssertGreaterThan(psnr(result, reference), 34)
             save(frame, "export-\(destination)-\(quality)")
         }
+    }
+
+    /// Screen recordings carry sRGB pixels labelled as sRGB, unlike the
+    /// camera's; they must come out with the same colors too.
+    func testScreenRecordingKeepsColors() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("recap-media-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let raw = dir.appendingPathComponent("raw.mov"), out = dir.appendingPathComponent("out.mp4")
+        try await record(scene(hd), size: hd, to: raw, asScreen: true)
+        _ = try await VideoExporter.export(
+            source: raw, edits: EditDecisionList(duration: 2), layout: CaptureLayout(hasSystemAudio: false, hasMicrophone: false),
+            to: out, spec: { OutputSpec.make(for: .youtube, quality: .high, sourceSize: $0) }
+        )
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: out))
+        let result = pixels(CIImage(cgImage: try await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image), hd)
+        let reference = pixels(scene(hd), hd)
+        let shift = result.reduce(0, +) / Double(result.count) - reference.reduce(0, +) / Double(reference.count)
+        report("screen export: PSNR \(psnr(result, reference)) dB, brightness shift \(shift)/255")
+        XCTAssertLessThan(abs(shift), 3, "colors changed")
+        XCTAssertGreaterThan(psnr(result, reference), 34)
+    }
+
+    /// A recording cut off by a crash still plays and exports.
+    func testInterruptedRecordingIsRecoverable() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("recap-media-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let live = dir.appendingPathComponent("live.mov"), copy = dir.appendingPathComponent("raw.mov"), out = dir.appendingPathComponent("out.mp4")
+        let size = CGSize(width: 1280, height: 720)
+        try await record(scene(size), size: size, to: live, frames: 480) {
+            // What's on disk at this moment is what a crash would leave.
+            try await Task.sleep(for: .seconds(1))
+            try FileManager.default.copyItem(at: live, to: copy)
+        }
+        let saved = await VideoExporter.playableDuration(of: copy)
+        report("interrupted after 16 s: \(saved ?? 0) s saved")
+        XCTAssertGreaterThan(try XCTUnwrap(saved), 9)
+        _ = try await VideoExporter.export(
+            source: copy, edits: EditDecisionList(duration: saved!), layout: CaptureLayout(hasSystemAudio: false, hasMicrophone: false),
+            to: out, spec: { OutputSpec.make(for: .youtube, quality: .high, sourceSize: $0) }
+        )
+        let exported = await VideoExporter.playableDuration(of: out)
+        XCTAssertEqual(try XCTUnwrap(exported), saved!, accuracy: 0.2)
+        // A finished file reports its full length.
+        let whole = await VideoExporter.playableDuration(of: live)
+        XCTAssertEqual(try XCTUnwrap(whole), 16, accuracy: 0.1)
     }
 }

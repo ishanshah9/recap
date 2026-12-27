@@ -86,6 +86,11 @@ struct CameraEffectsView: View {
                     .font(.caption).foregroundStyle(.orange)
                     .frame(width: 480)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let used = camera.status.usedFrameRate, used < rate * 0.85 {
+                Label("Recap can only use \(Int(used.rounded())) of those frames each second with these settings. Pick a smaller picture size, or turn off the background or touch up.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                    .frame(width: 480)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if size.height < 1000 {
                 Label("This is below 1080p, so video of you will look soft, especially vertical video.", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)

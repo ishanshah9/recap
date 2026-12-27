@@ -59,6 +59,18 @@ enum VideoExporter {
         })
     }
 
+    /// Recordings are written in pieces this long. If Recap quits, the Mac
+    /// loses power or the disk fills up, everything up to the last piece
+    /// still plays.
+    static let fragmentInterval = CMTime(value: 5, timescale: 1)
+
+    /// Seconds of video in a file, or nil if it can't be played.
+    static func playableDuration(of url: URL) async -> Double? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let range = try? await track.load(.timeRange), range.duration.seconds > 0.5 else { return nil }
+        return range.end.seconds
+    }
+
     /// Size of the recorded picture, after any rotation.
     static func videoSize(of url: URL) async throws -> CGSize {
         guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { throw ExportError.noVideoTrack }

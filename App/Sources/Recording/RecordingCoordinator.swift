@@ -104,7 +104,6 @@ final class RecordingCoordinator {
 
     // MARK: Camera preview
 
-    /// Shows the camera bubble before recording so it can be positioned and styled.
     /// Shows the camera bubble so it can be positioned and styled before
     /// recording. It stays up after the menu closes (so it can be dragged to
     /// another display) until closed with its × or the Camera toggle.
@@ -128,6 +127,13 @@ final class RecordingCoordinator {
         }
         bubble?.hide()
         bubble = nil
+    }
+
+    /// Picking a different camera switches an open preview to it.
+    func cameraChanged() {
+        guard phase == .idle, !starting, bubble != nil else { return }
+        hidePreview()
+        showPreview()
     }
 
     func toggleCameraPreview() {
@@ -282,6 +288,10 @@ final class RecordingCoordinator {
                 let engine = CameraRecordingEngine()
                 let speech = self.speech
                 engine.onMicrophoneBuffer = { buffer in speech?.append(buffer) }
+                engine.onStopWithError = { [weak self] error in
+                    self?.error = error.localizedDescription
+                    Task { await self?.stop() }
+                }
                 try engine.start(camera: camera, aspect: aspect, microphoneID: micID, to: AppModel.shared.library.rawVideoURL(for: recording.id))
                 self.engine = engine
                 beginRecordingUI(on: screen)
@@ -323,6 +333,9 @@ final class RecordingCoordinator {
     }
 
     private func beginRecordingUI(on screen: NSScreen) {
+        // Saved now rather than at the end, so an interrupted recording can
+        // still be opened with the right audio track as your voice.
+        if let engine, let id = recordingID { try? engine.layout.save(to: AppModel.shared.library.directory(for: id)) }
         speech?.start()
         bubble?.setRecording(true)
         showControlBar(on: screen)
@@ -351,11 +364,22 @@ final class RecordingCoordinator {
     func stop() async {
         guard phase == .recording || phase == .paused, let engine, let id = recordingID else { return }
         phase = .finishing
+        let library = AppModel.shared.library
         do {
-            let duration = try await engine.stop()
-            let dir = AppModel.shared.library.directory(for: id)
-            try engine.layout.save(to: dir)
-            try AppModel.shared.library.update(id) {
+            let duration: Double
+            do {
+                duration = try await engine.stop()
+            } catch CaptureError.noFrames {
+                throw CaptureError.noFrames
+            } catch {
+                // The file couldn't be finished (a full disk, say), but what
+                // was written before that usually still plays.
+                guard let saved = await VideoExporter.playableDuration(of: library.rawVideoURL(for: id)) else { throw error }
+                duration = saved
+                self.error = "The recording ended early, but the first \(TimeFormat.clock(saved)) was saved. (\(error.localizedDescription))"
+            }
+            try engine.layout.save(to: library.directory(for: id))
+            try library.update(id) {
                 $0.rawDuration = duration
                 $0.status = .processing
             }
@@ -363,9 +387,18 @@ final class RecordingCoordinator {
             AppModel.shared.reload()
             WindowOpener.openEditor(id)
             ProcessingPipeline.run(recordingID: id)
-        } catch {
-            self.error = error.localizedDescription
+        } catch CaptureError.noFrames {
+            self.error = CaptureError.noFrames.localizedDescription
             await tearDown(deleteRecording: true)
+        } catch {
+            // Never throw away a take: keep the file and say what went wrong.
+            self.error = "Couldn't finish the recording: \(error.localizedDescription) The file was kept in \(library.directory(for: id).path)."
+            _ = try? library.update(id) {
+                $0.status = .failed
+                $0.lastError = error.localizedDescription
+            }
+            await tearDown(deleteRecording: false)
+            AppModel.shared.reload()
         }
     }
 

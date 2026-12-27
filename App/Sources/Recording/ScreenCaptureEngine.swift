@@ -26,7 +26,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
 
     /// Called on the capture queue with every microphone buffer, for live speech recognition.
     var onMicrophoneBuffer: (@Sendable (CMSampleBuffer) -> Void)?
-    /// Called on the main queue if capture stops on its own (display unplugged, permission revoked).
+    /// Called on the main queue if recording stops on its own (display
+    /// unplugged, permission revoked, disk full).
     var onStopWithError: ((Error) -> Void)?
 
     private let queue = DispatchQueue(label: "app.recap.capture", qos: .userInitiated)
@@ -45,6 +46,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var lastPTS = CMTime.invalid
     private var lastPTSByInput: [ObjectIdentifier: CMTime] = [:]
     private var firstPTS = CMTime.invalid
+    private var failureReported = false
 
     private(set) var layout = CaptureLayout(hasSystemAudio: false, hasMicrophone: false)
 
@@ -122,6 +124,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             micInput = input
         }
         layout = CaptureLayout(hasSystemAudio: config.captureSystemAudio, hasMicrophone: config.microphoneID != nil)
+        writer.movieFragmentInterval = VideoExporter.fragmentInterval
         self.writer = writer
 
         let stream = SCStream(filter: filter, configuration: sc, delegate: self)
@@ -154,6 +157,11 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     self.writer?.cancelWriting()
                     return cont.resume(throwing: CaptureError.noFrames)
                 }
+                // Already failed, e.g. the disk filled up. Finishing it now
+                // would raise an exception.
+                guard writer.status == .writing else {
+                    return cont.resume(throwing: writer.error ?? CaptureError.writerFailed)
+                }
                 self.videoInput?.markAsFinished()
                 self.systemAudioInput?.markAsFinished()
                 self.micInput?.markAsFinished()
@@ -178,7 +186,8 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     // MARK: SCStreamOutput
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard sampleBuffer.isValid, let writer, writer.status == .writing else { return }
+        guard sampleBuffer.isValid, let writer else { return }
+        guard writer.status == .writing else { return reportFailure(of: writer) }
 
         switch type {
         case .screen:
@@ -200,6 +209,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
         @unknown default:
             return
         }
+    }
+
+    private func reportFailure(of writer: AVAssetWriter) {
+        guard writer.status == .failed, !failureReported else { return }
+        failureReported = true
+        let error = writer.error ?? CaptureError.writerFailed
+        DispatchQueue.main.async { self.onStopWithError?(error) }
     }
 
     private func append(_ buffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
