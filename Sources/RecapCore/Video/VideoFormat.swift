@@ -123,23 +123,29 @@ public struct OutputSpec: Hashable, Sendable {
         Int64(Double(videoBitrate + audioBitrate) * max(0, duration) / 8 * 1.02)
     }
 
-    /// Fits the source inside the destination's resolution box (never
-    /// upscaling) and picks a bitrate from the pixel rate. Bitrates follow
-    /// YouTube's recommendations: about 5, 8 and 16 Mbps for 1080p
-    /// smaller/high and 1440p best at 30 fps.
+    /// Fits the source inside the destination's resolution box and picks a
+    /// bitrate from the pixel rate. At 1080p and 30 fps that's about 6 Mbps
+    /// (smaller), 10 (high) and 16 (best). Every platform re-compresses what
+    /// you upload, so the file you send needs some quality to spare.
+    ///
+    /// Nothing is enlarged, with one exception: Best for YouTube brings a
+    /// 1080p landscape video up to 1440p, because in practice YouTube
+    /// streams those with a better codec and more data, even at 1080p.
     public static func make(for destination: PublishDestination, quality: PublishQuality, sourceSize: CGSize) -> OutputSpec {
         let (longSide, shortSide, bitsPerPixel): (Double, Double, Double)
         switch (destination, quality) {
-        case (.chat, _): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.06)
-        case (_, .standard): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.08)
-        case (_, .high): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.13)
-        case (.youtube, .best), (.shorts, .best): (longSide, shortSide, bitsPerPixel) = (2560, 1440, 0.145)
-        case (_, .best): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.18)
+        case (.chat, _): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.08)
+        case (_, .standard): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.1)
+        case (_, .high): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.16)
+        case (.youtube, .best), (.shorts, .best): (longSide, shortSide, bitsPerPixel) = (2560, 1440, 0.18)
+        case (_, .best): (longSide, shortSide, bitsPerPixel) = (1920, 1080, 0.26)
         }
 
         let w = max(2, Double(sourceSize.width)), h = max(2, Double(sourceSize.height))
         let srcLong = max(w, h), srcShort = min(w, h)
-        let scale = min(1, longSide / srcLong, shortSide / srcShort)
+        let fit = min(longSide / srcLong, shortSide / srcShort)
+        let mayEnlarge = destination == .youtube && quality == .best && w > h && srcShort >= 1000
+        let scale = mayEnlarge ? fit : min(1, fit)
         let width = even(w * scale), height = even(h * scale)
 
         let fps = 30
@@ -148,6 +154,13 @@ public struct OutputSpec: Hashable, Sendable {
         bitrate = max(bitrate, 1_000_000)
         let audio = destination == .chat ? 128_000 : 192_000
         return OutputSpec(width: width, height: height, videoBitrate: bitrate, audioBitrate: audio, frameRate: fps)
+    }
+
+    /// Bitrate for the original recording. It gets re-encoded for each
+    /// platform, so it should lose as little as possible: about 12 Mbps at
+    /// 1080p and 20 at 1440p, in HEVC.
+    public static func captureBitrate(width: Int, height: Int, frameRate: Int) -> Int {
+        min(60_000_000, max(12_000_000, Int(0.18 * Double(width * height * frameRate))))
     }
 
     private static func even(_ v: Double) -> Int {

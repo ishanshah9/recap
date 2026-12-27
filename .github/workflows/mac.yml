@@ -1,0 +1,52 @@
+# Builds the real app and tests it on a Mac for every push, so compile errors
+# and picture-quality regressions show up here instead of in someone's Xcode.
+name: Mac build
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: Print example frames to the log (base64 JPEG)
+        type: boolean
+        default: false
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch test portraits
+        continue-on-error: true
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pyarrow fsspec aiohttp pillow
+          "$RUNNER_TEMP/venv/bin/python" scripts/fetch-portraits.py "$RUNNER_TEMP/portraits" 8
+      - name: Generate the Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate --spec project.yml
+      - name: Measure picture quality
+        env:
+          TEST_RUNNER_RECAP_PORTRAITS: ${{ runner.temp }}/portraits
+          TEST_RUNNER_RECAP_FRAMES: ${{ inputs.frames && '1' || '0' }}
+        run: ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests test
+      - name: Build the app
+        if: always()
+        run: ./scripts/ci-xcodebuild.sh -scheme Recap build

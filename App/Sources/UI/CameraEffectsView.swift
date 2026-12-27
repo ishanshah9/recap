@@ -23,10 +23,7 @@ struct CameraEffectsView: View {
                     .frame(width: 480, height: 270)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                if let res = camera.activeResolution {
-                    Text("Camera: \(Int(res.width))×\(Int(res.height))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                cameraStatus
                 if let error {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
@@ -54,6 +51,12 @@ struct CameraEffectsView: View {
                 }
 
                 Section("Camera") {
+                    Picker("Picture size", selection: effects.resolution) {
+                        Text("Best available").tag(String?.none)
+                        ForEach(camera.status.formats, id: \.name) { Text($0.name).tag(Optional($0.name)) }
+                    }
+                    Text("If the biggest size looks blocky, try the next one down. Some webcams stretch a smaller picture.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("Mirror my video", isOn: effects.mirror)
                     Text("Turn off so text behind you reads correctly in the recording.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -71,6 +74,23 @@ struct CameraEffectsView: View {
         .padding(20)
         .onAppear(perform: startPreview)
         .onDisappear(perform: stopPreview)
+    }
+
+    /// The measured size and speed of the camera's picture.
+    @ViewBuilder private var cameraStatus: some View {
+        if let size = camera.status.resolution, let rate = camera.status.frameRate {
+            Text("Your camera is delivering \(Int(size.width))×\(Int(size.height)) at \(Int(rate.rounded())) fps")
+                .font(.caption).foregroundStyle(.secondary)
+            if rate < 24 {
+                Label("That's slow enough to look choppy. Webcams slow down in the dark, so add light, or pick a smaller size.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                    .frame(width: 480)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if size.height < 1000 {
+                Label("This is below 1080p, so video of you will look soft, especially vertical video.", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     // MARK: Preview

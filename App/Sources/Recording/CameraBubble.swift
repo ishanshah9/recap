@@ -65,6 +65,7 @@ final class CameraBubble {
         )
         let panel = FloatingPanel(rootView: view, size: state.frameSize)
         let size = state.frameSize
+        updateDisplaySize()
         if let origin, NSScreen.screens.contains(where: { $0.frame.intersects(NSRect(origin: origin, size: size)) }) {
             panel.setFrameOrigin(origin)
         } else if state.studioAspect != nil {
@@ -105,8 +106,15 @@ final class CameraBubble {
         panel = nil
     }
 
+    /// Asks for frames at exactly the bubble's size in screen pixels.
+    private func updateDisplaySize() {
+        let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        camera.displayLongSide = max(state.frameSize.width, state.frameSize.height) * scale
+    }
+
     private func resize() {
         camera.shape = state.shape
+        updateDisplaySize()
         guard let panel else { return }
         var frame = panel.frame
         let size = state.frameSize

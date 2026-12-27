@@ -99,7 +99,34 @@ targets:
       - package: MCP
         product: MCP
 
+  # Runs the real camera and export code on test pictures (needs a Mac).
+  RecapMediaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/RecapMediaTests
+      - App/Sources/Processing/ImageTools.swift
+      - App/Sources/Processing/VideoExporter.swift
+      - App/Sources/Processing/CaptureLayout.swift
+      - App/Sources/Recording/CameraEffectsRenderer.swift
+      - App/Sources/Recording/TemporalDenoiser.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.recap.media-tests
+        # The tests compare millions of pixels; unoptimized code is too slow.
+        SWIFT_OPTIMIZATION_LEVEL: -O
+    dependencies:
+      - target: RecapCore
+
 schemes:
+  RecapMediaTests:
+    build:
+      targets:
+        RecapMediaTests: [test]
+    test:
+      targets:
+        - RecapMediaTests
   Recap:
     build:
       targets:

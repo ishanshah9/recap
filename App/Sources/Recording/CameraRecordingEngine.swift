@@ -23,7 +23,6 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
     var onMicrophoneBuffer: (@Sendable (CMSampleBuffer) -> Void)?
 
     private let queue = DispatchQueue(label: "app.recap.camera-writer", qos: .userInitiated)
-    private let context = CIContext(options: [.cacheIntermediates: false])
     private weak var camera: CameraController?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -41,12 +40,6 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
     private var lastVideoPTS = CMTime.invalid
     private var lastAudioPTS = CMTime.invalid
 
-    static let rec709: [String: Any] = [
-        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-    ]
-
     @MainActor
     func start(camera: CameraController, aspect: VideoAspect, microphoneID: String?, to url: URL) throws {
         outputSize = aspect.outputSize
@@ -57,10 +50,9 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-            AVVideoColorPropertiesKey: Self.rec709,
+            AVVideoColorPropertiesKey: VideoColor.rec709,
             AVVideoCompressionPropertiesKey: [
-                // Plenty for a webcam; the export re-encodes for each platform.
-                AVVideoAverageBitRateKey: 12_000_000,
+                AVVideoAverageBitRateKey: OutputSpec.captureBitrate(width: width, height: height, frameRate: 30),
                 AVVideoExpectedSourceFrameRateKey: 30,
                 AVVideoMaxKeyFrameIntervalKey: 60,
             ] as [String: Any],
@@ -91,8 +83,8 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
         self.camera = camera
 
         try camera.addMicrophone(deviceID: microphoneID)
-        camera.onStudioFrame = { [weak self] image, pts in
-            self?.queue.async { self?.appendVideo(image, at: pts) }
+        camera.onStudioFrame = { [weak self] buffer, pts in
+            self?.queue.async { self?.appendVideo(buffer, at: pts) }
         }
         camera.onAudio = { [weak self] buffer in
             self?.queue.async { self?.appendAudio(buffer) }
@@ -155,9 +147,10 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
         return pts - timeOffset
     }
 
-    private func appendVideo(_ image: CIImage, at pts: CMTime) {
-        guard let writer, writer.status == .writing, !paused,
-              let videoInput, let adaptor, let pool = adaptor.pixelBufferPool else { return }
+    private func appendVideo(_ buffer: CVPixelBuffer, at pts: CMTime) {
+        guard let writer, writer.status == .writing, !paused, let videoInput, let adaptor,
+              CVPixelBufferGetWidth(buffer) == Int(outputSize.width), CVPixelBufferGetHeight(buffer) == Int(outputSize.height)
+        else { return }
         if !sessionStarted {
             writer.startSession(atSourceTime: pts)
             sessionStarted = true
@@ -167,12 +160,12 @@ final class CameraRecordingEngine: RecordingEngine, @unchecked Sendable {
         if lastVideoPTS.isValid, time <= lastVideoPTS { return }
         guard videoInput.isReadyForMoreMediaData else { return }
 
-        var buffer: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        guard let buffer else { return }
-        let sx = outputSize.width / image.extent.width, sy = outputSize.height / image.extent.height
-        let scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        context.render(scaled, to: buffer, bounds: CGRect(origin: .zero, size: outputSize), colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        // Already in the video's color space; say so, or it's converted again.
+        for (key, value) in [
+            (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
+            (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+            (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+        ] { CVBufferSetAttachment(buffer, key, value, .shouldPropagate) }
         if adaptor.append(buffer, withPresentationTime: time) {
             lastVideoPTS = time
             if !lastPTS.isValid || time > lastPTS { lastPTS = time }

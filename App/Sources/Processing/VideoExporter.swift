@@ -86,21 +86,9 @@ enum VideoExporter {
         let oriented = CGRect(origin: .zero, size: natural).applying(transform)
         let sourceSize = CGSize(width: abs(oriented.width), height: abs(oriented.height))
         let spec = makeSpec(sourceSize)
-        let renderSize = spec.size
         let duration = try await comp.load(.duration)
 
-        // Scale the (upright) picture to fill the output size.
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
-        let scale = min(renderSize.width / sourceSize.width, renderSize.height / sourceSize.height)
-        let upright = transform.concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
-        layer.setTransform(upright.concatenating(CGAffineTransform(scaleX: scale, y: scale)), at: .zero)
-        instruction.layerInstructions = [layer]
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(spec.frameRate))
-        videoComposition.instructions = [instruction]
+        let videoComposition = try await Self.videoComposition(for: comp, spec: spec, sourceSize: sourceSize)
 
         let reader = try AVAssetReader(asset: comp)
         let videoOut = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: [
@@ -136,7 +124,7 @@ enum VideoExporter {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: spec.width,
             AVVideoHeightKey: spec.height,
-            AVVideoColorPropertiesKey: CameraRecordingEngine.rec709,
+            AVVideoColorPropertiesKey: VideoColor.rec709,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: spec.videoBitrate,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -179,6 +167,28 @@ enum VideoExporter {
         guard writer.status == .completed else { throw writer.error ?? ExportError.sessionFailed }
         progress?(1)
         return spec
+    }
+
+    /// Resizes every frame with the high-quality resampler, in standard HD
+    /// video colors. Screen text and faces stay visibly crisper than with
+    /// AVFoundation's built-in scaling.
+    private static func videoComposition(for asset: AVAsset, spec: OutputSpec, sourceSize: CGSize) async throws -> AVVideoComposition {
+        let size = spec.size
+        let scale = Double(size.height / sourceSize.height)
+        // Enlarging softens a little; put that back. Shrinking doesn't.
+        let sharpen = scale > 1.01 ? 0.15 : 0
+        let composition = try await AVMutableVideoComposition.videoComposition(with: asset) { request in
+            // Frames arrive upright, at the recording's size.
+            let source = request.sourceImage
+            let picture = ImageTools.resample(source, crop: source.extent, to: size)
+            request.finish(with: ImageTools.sharpened(picture, amount: sharpen, radius: 1.1 * max(1, scale)), context: nil)
+        }
+        composition.renderSize = size
+        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(spec.frameRate))
+        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return composition
     }
 
     /// Copies samples from a reader output to a writer input as fast as the

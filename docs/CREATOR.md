@@ -22,12 +22,20 @@ Menu → **Camera effects…** opens a live preview. Changes apply right away to
 - **Warmth** and **Look:** Natural, Warm, Cool, Vivid, Film or Mono.
 - **Mirror my video:** turn it off so text behind you, or on your shirt, reads correctly.
 - **Keep me centered:** Camera only follows your face.
+- **Picture size:** Recap uses the largest size your webcam can deliver at 30 fps, up to 4K. If that looks blocky, pick the next size down: some cheap webcams stretch a smaller picture to reach a big number.
 
-Recap now asks the webcam for its best mode up to 1080p at 30 fps; it used to run at 720p. The Effects window shows what the camera is delivering.
+The line under the preview shows what the camera is really delivering, measured from its frames. It warns you when that's below 1080p, or slow enough to look choppy.
+
+### Check your webcam in one minute
+1. Open **Camera effects…** and read the line under the preview.
+2. **1280×720 or lower:** the webcam is the limit. Vertical video will look soft whatever the settings.
+3. **1920×1080 or more at about 30 fps:** the webcam is fine. If the picture still looks poor, the cause is usually light.
+4. **Below 24 fps:** the webcam is slowing down to gather light. Add a lamp in front of you.
+5. Wipe the lens. A smudge looks just like a soft camera.
 
 **Lighting matters more than any filter.** Face a window or put a lamp in front of you, slightly above eye level, and avoid a bright window behind you.
 
-**Vertical from a landscape webcam:** a 1080p webcam is 1920×1080, so a 9:16 crop is about 600×1080 real pixels, scaled to 1080×1920. That's fine on phones. For sharper vertical video, use a 4K webcam or an iPhone through Continuity Camera.
+**Vertical from a landscape webcam:** a 1080p webcam is 1920×1080, so a 9:16 crop is about 600×1080 real pixels, enlarged and sharpened to 1080×1920. That's fine on phones. For sharper vertical video, use a 4K webcam or an iPhone through Continuity Camera.
 
 ## Publishing
 In the editor, click **Publish**:
@@ -35,16 +43,20 @@ In the editor, click **Publish**:
 
    | Quality | Bitrate |
    |---|---|
-   | **Smaller file** | about 5 Mbps at 1080p |
-   | **High** | about 8 Mbps, YouTube's recommendation |
-   | **Best** | 1440p for YouTube when the source is large enough |
+   | **Smaller file** | about 6 Mbps at 1080p |
+   | **High** | about 10 Mbps, a little above YouTube's recommendation of 8 |
+   | **Best** | about 16 Mbps at 1080p on X and LinkedIn; 1440p at about 20 Mbps on YouTube |
+
+   **Best** turns a 1080p landscape recording into 1440p for YouTube on purpose. In practice YouTube streams 1440p uploads with a better codec and more data, so they usually look cleaner even when watched at 1080p.
 
 2. Recap shows the output size, bitrate and estimated file size, plus warnings such as "Shorts must be vertical and 3 min or less" or "X allows 2 min 20 s on most accounts".
 3. Click **Export…** and choose where to save. The video is H.264/AAC MP4 at 30 fps, encoded from the original recording with your trims and cuts, so it never loses quality by re-compressing the shared copy.
 4. **Also save captions (.srt)** writes a captions file from the transcript next to the video, with shorter lines for vertical videos. Upload it in YouTube Studio (Subtitles), on LinkedIn (Add captions) or on X (Upload captions).
 5. **Open YouTube / X / LinkedIn** takes you to the upload page.
 
-Typical sizes at **High**: a 60-second 1080×1920 Short is about 60 MB; a 10-minute 1080p tutorial is about 600 MB.
+Typical sizes at **High**: a 60-second 1080×1920 Short is about 75 MB; a 10-minute 1080p tutorial is about 780 MB. **Smaller file** is a bit over half of that.
+
+Judge quality from the **Publish** file, not from the video Recap shares to chat, which is kept small on purpose.
 
 ## Microphone note
 AirPods work as the microphone; pick them under **Microphone**. While a Mac uses AirPods as a mic, macOS switches them to a lower-quality call mode, so voice sounds more like a phone call than a podcast. For noticeably better sound, use a USB mic or your iPhone's mic through Continuity.

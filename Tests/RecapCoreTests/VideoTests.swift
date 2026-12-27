@@ -10,13 +10,20 @@ import Testing
         // 4K landscape screen recording → 1080p for YouTube.
         let yt = OutputSpec.make(for: .youtube, quality: .high, sourceSize: CGSize(width: 3840, height: 2160))
         #expect(yt.width == 1920 && yt.height == 1080)
-        #expect(abs(yt.videoBitrate - 8_087_040) < 10)   // ≈ 8 Mbps
+        #expect(abs(yt.videoBitrate - 9_953_280) < 10)   // ≈ 10 Mbps
 
         // Vertical stays vertical (the old 1920×1080 export preset shrank it).
         let shorts = OutputSpec.make(for: .shorts, quality: .standard, sourceSize: CGSize(width: 1080, height: 1920))
         #expect(shorts.width == 1080 && shorts.height == 1920)
 
-        // Best on YouTube allows 1440p; a small source is never enlarged.
+        // Best on YouTube is 1440p, even from a 1080p recording (YouTube
+        // treats 1440p uploads better). Nothing else is ever enlarged.
+        let hd = CGSize(width: 1920, height: 1080)
+        #expect(OutputSpec.make(for: .youtube, quality: .best, sourceSize: hd).height == 1440)
+        #expect(OutputSpec.make(for: .youtube, quality: .high, sourceSize: hd).height == 1080)
+        #expect(OutputSpec.make(for: .linkedIn, quality: .best, sourceSize: hd).height == 1080)
+        #expect(OutputSpec.make(for: .youtube, quality: .best, sourceSize: CGSize(width: 1280, height: 720)).height == 720)
+        #expect(OutputSpec.make(for: .shorts, quality: .best, sourceSize: CGSize(width: 1080, height: 1920)).height == 1920)
         let best = OutputSpec.make(for: .youtube, quality: .best, sourceSize: CGSize(width: 5120, height: 2880))
         #expect(best.width == 2560 && best.height == 1440)
         let small = OutputSpec.make(for: .x, quality: .best, sourceSize: CGSize(width: 607, height: 1080))
@@ -76,19 +83,71 @@ import Testing
 }
 
 @Suite struct CameraEffectsTests {
-    @Test func exposureBrightensDarkRoomsOnly() {
+    /// Brightness after auto mode has settled on a picture this bright.
+    private func settled(_ luma: Double, isFace: Bool = true) -> (ev: Double, result: Double) {
         var auto = ExposureController()
-        for _ in 0..<60 { auto.update(luma: 0.1, mode: .auto) }
-        #expect(auto.ev > 1.5 && auto.ev <= ExposureController.maxEV)
-        #expect(auto.shadowLift > 0 && auto.noiseLevel > 0.01)
+        for _ in 0..<120 { auto.update(luma: luma, isFace: isFace, mode: .auto) }
+        return (auto.ev, LowLightCurve.apply(luma, ev: auto.ev))
+    }
 
-        var bright = ExposureController()
-        for _ in 0..<60 { bright.update(luma: 0.7, mode: .auto) }
-        #expect(bright.ev == 0)
+    @Test func autoLeavesNormalRoomsAloneAndLiftsDarkOnes() {
+        // A normally exposed face is 0.45–0.65 as displayed: no change at all.
+        for luma in [0.42, 0.5, 0.65, 0.9] { #expect(settled(luma).ev == 0) }
+        #expect(settled(0.32, isFace: false).ev == 0)
+        // A dim face comes up to the target, not past it.
+        let dim = settled(0.25)
+        #expect(dim.ev > 1 && abs(dim.result - ExposureController.faceTarget) < 0.01)
+        // Very dark is capped, so noise isn't blown up without limit.
+        #expect(settled(0.05).ev <= ExposureController.maxEV)
+        #expect(settled(0.05).ev > 1.95)
 
         var manual = ExposureController()
-        #expect(manual.update(luma: 0.9, mode: .manual(0.5)) == 0.8)
+        #expect(manual.update(luma: 0.9, mode: .manual(0.5)) == 1)
+        #expect(manual.noise == 0.5)
         #expect(manual.update(luma: 0.1, mode: .off) == 0)
+    }
+
+    @Test func lowLightCurveKeepsBlackAndWhite() {
+        let t = LowLightCurve.table(ev: 1.5)
+        #expect(t.count == 256 && abs(t[0]) < 1e-6 && abs(t[255] - 1) < 1e-5)
+        #expect(zip(t, t.dropFirst()).allSatisfy { $0 < $1 })          // never flattens detail
+        #expect(LowLightCurve.apply(0.95, ev: 1.5) < 1)                // highlights aren't clipped
+        #expect(abs(LowLightCurve.apply(0.37, ev: 0) - 0.37) < 1e-9)   // no boost, no change
+    }
+
+    @Test func picksTheSharpestSmoothCameraMode() {
+        // A typical cheap webcam: big modes that crawl, and a proper 1080p30.
+        let formats = [
+            CameraFormat(width: 640, height: 480, maxFrameRate: 30),
+            CameraFormat(width: 1280, height: 720, maxFrameRate: 30),
+            CameraFormat(width: 1920, height: 1080, maxFrameRate: 5),
+            CameraFormat(width: 1920, height: 1080, maxFrameRate: 30),
+            CameraFormat(width: 2592, height: 1944, maxFrameRate: 2),
+        ]
+        #expect(CameraFormat.best(of: formats) == 3)
+        // 1440p and 4K are used when they're smooth.
+        #expect(CameraFormat.best(of: formats + [CameraFormat(width: 2560, height: 1440, maxFrameRate: 30)]) == 5)
+        // The user's choice wins, if the camera has it.
+        #expect(CameraFormat.best(of: formats, preferred: "1280×720") == 1)
+        #expect(CameraFormat.best(of: formats, preferred: "3840×2160") == 3)
+        #expect(CameraFormat.best(of: []) == nil)
+        // Nothing reaches 24 fps: take the fastest.
+        #expect(CameraFormat.best(of: [formats[2], formats[4]]) == 0)
+    }
+
+    @Test func slowMacsGiveUpGrainRemoval() {
+        var fast = ProcessingBudget()
+        for _ in 0..<500 { fast.record(milliseconds: 15) }
+        // Slow moments now and then (opening a window, say) don't count.
+        for i in 0..<500 { fast.record(milliseconds: i % 60 == 0 ? 90 : 15) }
+        #expect(fast.allowsGrainRemoval)
+
+        var slow = ProcessingBudget()
+        for _ in 0..<60 { slow.record(milliseconds: 45) }
+        #expect(!slow.allowsGrainRemoval)
+        // It doesn't flip back and forth while recording.
+        for _ in 0..<500 { slow.record(milliseconds: 15) }
+        #expect(!slow.allowsGrainRemoval)
     }
 
     @Test func effectsRoundTripAndTolerateUnknownKeys() throws {
