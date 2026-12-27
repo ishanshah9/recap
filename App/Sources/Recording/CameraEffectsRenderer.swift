@@ -32,7 +32,8 @@ final class CameraEffectsRenderer {
 
     private let segmentation: VNGeneratePersonSegmentationRequest = {
         let r = VNGeneratePersonSegmentationRequest()
-        r.qualityLevel = .accurate
+        // As good as `.accurate` around the outline in our measurements, and much faster.
+        r.qualityLevel = .balanced
         r.outputPixelFormat = kCVPixelFormatType_OneComponent8
         return r
     }()
@@ -41,7 +42,8 @@ final class CameraEffectsRenderer {
     private let visionPool = BufferPool()
     private let maskPool = BufferPool(format: kCVPixelFormatType_OneComponent8)
     private var previousMask: (image: CIImage, framing: Framing)?
-    private var maskMilliseconds = 0.0
+    /// What this Mac can manage in real time; kept while Recap is open.
+    private var budget = ProcessingBudget()
     private var exposure = ExposureController()
     private var curve: (ev: Double, data: Data)?
     private var frame = 0
@@ -79,7 +81,7 @@ final class CameraEffectsRenderer {
         }
 
         // 1. Average out grain where nothing moves.
-        let clean = denoiser.apply(camera, noise: exposure.noise, context: context)
+        let clean = budget.allowsGrainRemoval ? denoiser.apply(camera, noise: exposure.noise, context: context) : camera
 
         // 2. Crop, resize and mirror to the final picture.
         let f = makeFraming(extent, faces.first)
@@ -105,7 +107,7 @@ final class CameraEffectsRenderer {
         // 3. Sharpen: webcams are soft, and enlarging a crop softens more.
         // Less in the dark, where it would mostly sharpen grain.
         let enlarged = min(1, max(0, Double(scale) - 1))
-        image = ImageTools.sharpened(image, amount: (0.35 + 0.4 * enlarged) * (1 - 0.8 * exposure.noise), radius: 1.6 * max(1, Double(scale)))
+        image = ImageTools.sharpened(image, amount: (0.1 + 0.15 * enlarged) * (1 - 0.8 * exposure.noise), radius: 1.6 * max(1, Double(scale)))
 
         // 4. Brighten a dark room.
         if exposure.ev > 0.02 { image = brighten(image, ev: exposure.ev) }
@@ -183,7 +185,7 @@ final class CameraEffectsRenderer {
         return (0.2126 * Double(px[0]) + 0.7152 * Double(px[1]) + 0.0722 * Double(px[2])) / 255
     }
 
-    /// Finds the person and refines the outline against the picture itself.
+    /// Finds the person, with a steady, tight outline.
     func personMask(_ image: CIImage, framing: Framing) -> CIImage? {
         // Vision scales its input down anyway; give it the final crop so all
         // of its resolution goes to what's in the video.
@@ -195,15 +197,13 @@ final class CameraEffectsRenderer {
             to: input, bounds: CGRect(origin: .zero, size: small), colorSpace: VideoColor.sRGB
         )
 
-        let started = CFAbsoluteTimeGetCurrent()
         let handler = VNImageRequestHandler(cvPixelBuffer: input, options: [:])
         guard (try? handler.perform([segmentation])) != nil,
               let raw = segmentation.results?.first?.pixelBuffer else { return previousMask?.image }
-        adaptMaskQuality(milliseconds: (CFAbsoluteTimeGetCurrent() - started) * 1000)
 
         // The mask holds plain numbers, not colors: no color conversion.
         let mask = CIImage(cvPixelBuffer: raw, options: [.colorSpace: NSNull()])
-        var refined = Self.refine(mask, guide: image, size: framing.size)
+        var refined = Self.refine(mask, size: framing.size)
 
         // Average with the previous mask so the outline doesn't shimmer.
         if let previousMask, previousMask.framing == framing {
@@ -220,31 +220,16 @@ final class CameraEffectsRenderer {
         return saved
     }
 
-    /// The most accurate mask takes about 30 ms on some Macs, too slow for
-    /// smooth video. Drop to the faster one if this Mac can't keep up.
-    private func adaptMaskQuality(milliseconds: Double) {
-        guard segmentation.qualityLevel == .accurate, frame > 15 else { return }
-        maskMilliseconds = maskMilliseconds == 0 ? milliseconds : maskMilliseconds * 0.9 + milliseconds * 0.1
-        if maskMilliseconds > 20 {
-            segmentation.qualityLevel = .balanced
-            previousMask = nil
-        }
+    /// Call with the time each finished frame took, rendering included.
+    func finished(milliseconds: Double) {
+        budget.record(milliseconds: milliseconds)
     }
 
-    /// Enlarges the low-resolution mask, snapping its outline to edges in
-    /// the picture, then tightens the soft border.
-    static func refine(_ mask: CIImage, guide: CIImage, size: CGSize) -> CIImage {
-        let bounds = CGRect(origin: .zero, size: size)
-        let enlarged = ImageTools.resample(mask, crop: mask.extent, to: size)
-        var out = enlarged
-        if let f = CIFilter(name: "CIGuidedFilter") {
-            f.setValue(enlarged.clampedToExtent(), forKey: kCIInputImageKey)
-            f.setValue(guide.clampedToExtent(), forKey: "inputGuideImage")
-            f.setValue(max(4, size.height / 180), forKey: kCIInputRadiusKey)
-            f.setValue(0.0005, forKey: "inputEpsilon")
-            out = f.outputImage?.cropped(to: bounds) ?? enlarged
-        }
-        return ImageTools.levels(out, low: 0.15, high: 0.9).cropped(to: bounds)
+    /// Enlarges the low-resolution mask and tightens its soft border, which
+    /// otherwise lets a rim of the real room show around you.
+    static func refine(_ mask: CIImage, size: CGSize) -> CIImage {
+        ImageTools.levels(ImageTools.resample(mask, crop: mask.extent, to: size), low: 0.3, high: 0.9)
+            .cropped(to: CGRect(origin: .zero, size: size))
     }
 
     /// Replaces the colors along the outline with colors from just inside it.
@@ -274,16 +259,19 @@ final class CameraEffectsRenderer {
         return ImageTools.blend(image, over: filled, mask: inside)
     }
 
-    /// Evens out blotches while leaving strong edges (eyes, lips) alone.
+    /// Evens out blotches while leaving strong edges (eyes, lips) alone:
+    /// shrinks the picture, then enlarges it again guided by the original's
+    /// edges.
     static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat) -> CIImage {
-        guard let f = CIFilter(name: "CIGuidedFilter") else {
-            return ImageTools.blurred(image, sigma: max(1.5, faceWidth / 120))
-        }
-        f.setValue(image.clampedToExtent(), forKey: kCIInputImageKey)
-        f.setValue(image.clampedToExtent(), forKey: "inputGuideImage")
-        f.setValue(max(3, faceWidth / 40), forKey: kCIInputRadiusKey)
-        f.setValue(0.002, forKey: "inputEpsilon")
-        return f.outputImage?.cropped(to: image.extent) ?? image
+        let extent = image.extent
+        let k = min(1, 40 / max(faceWidth, 1))
+        let small = CGSize(width: max(8, (extent.width * k).rounded()), height: max(8, (extent.height * k).rounded()))
+        let f = CIFilter.edgePreserveUpsample()
+        f.inputImage = image
+        f.smallImage = ImageTools.resample(image, crop: extent, to: small)
+        f.spatialSigma = 2
+        f.lumaSigma = 0.12
+        return f.outputImage?.cropped(to: extent) ?? image
     }
 
     func brighten(_ image: CIImage, ev: Double) -> CIImage {

@@ -96,6 +96,34 @@ final class CameraPictureTests: PictureTestCase {
     }
 }
 
+final class SkinTests: PictureTestCase {
+    /// Blotchy skin with a dark brow line and a lip: blotches should fade,
+    /// the features and overall tone shouldn't change.
+    func testSmoothingEvensSkinAndKeepsFeatures() {
+        let size = CGSize(width: 400, height: 400)
+        let c = CGContext(data: nil, width: 400, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: VideoColor.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(CGColor(srgbRed: 0.78, green: 0.6, blue: 0.5, alpha: 1)); c.fill(CGRect(origin: .zero, size: size))
+        c.setFillColor(CGColor(srgbRed: 0.74, green: 0.55, blue: 0.46, alpha: 1))
+        for i in 0..<120 { c.fillEllipse(in: CGRect(x: (i * 67) % 390, y: (i * 131) % 390, width: 7, height: 7)) }
+        c.setFillColor(CGColor(srgbRed: 0.2, green: 0.14, blue: 0.1, alpha: 1)); c.fill(CGRect(x: 100, y: 290, width: 200, height: 14))
+        let face = CIImage(cgImage: c.makeImage()!)
+        let out = CameraEffectsRenderer.smoothedSkin(face, faceWidth: 300)
+        let a = pixels(face, size), b = pixels(out, size)
+        func spread(_ p: [Double]) -> Double {
+            let v = (220..<380).flatMap { y in (20..<380).map { p[y * 400 + $0] } }, m = v.reduce(0, +) / Double(v.count)
+            return (v.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(v.count)).squareRoot()
+        }
+        func mean(_ p: [Double]) -> Double { p.reduce(0, +) / Double(p.count) }
+        // Row 103 from the top is inside the brow, row 60 is plain skin.
+        let browBefore = a[60 * 400 + 200] - a[103 * 400 + 200], browAfter = b[60 * 400 + 200] - b[103 * 400 + 200]
+        report("skin blotches \(spread(a)) -> \(spread(b)), brow contrast \(browBefore) -> \(browAfter), tone \(mean(a)) -> \(mean(b))")
+        XCTAssertLessThan(spread(b), spread(a) * 0.6)
+        XCTAssertGreaterThan(browAfter, browBefore * 0.85)
+        XCTAssertEqual(mean(a), mean(b), accuracy: 3)
+        save(face, "skin-before"); save(out, "skin-after")
+    }
+}
+
 final class BackgroundEdgeTests: PictureTestCase {
     // MARK: Background edges (portraits with hand-made cutouts, if provided)
 

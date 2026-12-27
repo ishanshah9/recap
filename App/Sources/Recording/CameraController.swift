@@ -316,6 +316,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         guard let pixelBuffer = sampleBuffer.imageBuffer else { return }
         measure(pixelBuffer)
+        let started = CFAbsoluteTimeGetCurrent()
         let cfg = lock.withLock { config }
         let wantMask = cfg.studioAspect == nil && cfg.shape == .cutout
         let processed = renderer.process(
@@ -366,6 +367,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let cg = displayImage(image, target, longSide: cfg.displayLongSide) else { return }
         // The effects window shows the same picture, at its own size.
         let full = cfg.previewEnabled ? displayImage(processed.image, extent, longSide: 960) : nil
+        renderer.finished(milliseconds: (CFAbsoluteTimeGetCurrent() - started) * 1000)
         DispatchQueue.main.async {
             CATransaction.begin()
             CATransaction.setDisableActions(true)

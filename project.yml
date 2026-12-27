@@ -114,6 +114,8 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.recap.media-tests
+        # The tests compare millions of pixels; unoptimized code is too slow.
+        SWIFT_OPTIMIZATION_LEVEL: -O
     dependencies:
       - target: RecapCore
 

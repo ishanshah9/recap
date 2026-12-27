@@ -135,6 +135,21 @@ import Testing
         #expect(CameraFormat.best(of: [formats[2], formats[4]]) == 0)
     }
 
+    @Test func slowMacsGiveUpGrainRemoval() {
+        var fast = ProcessingBudget()
+        for _ in 0..<500 { fast.record(milliseconds: 15) }
+        // Slow moments now and then (opening a window, say) don't count.
+        for i in 0..<500 { fast.record(milliseconds: i % 60 == 0 ? 90 : 15) }
+        #expect(fast.allowsGrainRemoval)
+
+        var slow = ProcessingBudget()
+        for _ in 0..<60 { slow.record(milliseconds: 45) }
+        #expect(!slow.allowsGrainRemoval)
+        // It doesn't flip back and forth while recording.
+        for _ in 0..<500 { slow.record(milliseconds: 15) }
+        #expect(!slow.allowsGrainRemoval)
+    }
+
     @Test func effectsRoundTripAndTolerateUnknownKeys() throws {
         var e = CameraEffects()
         e.background = .gradient(index: 2)

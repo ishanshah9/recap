@@ -129,8 +129,8 @@ public struct OutputSpec: Hashable, Sendable {
     /// you upload, so the file you send needs some quality to spare.
     ///
     /// Nothing is enlarged, with one exception: Best for YouTube brings a
-    /// 1080p landscape video up to 1440p, because YouTube gives 1440p uploads
-    /// a better codec and more data, even when they're watched at 1080p.
+    /// 1080p landscape video up to 1440p, because in practice YouTube
+    /// streams those with a better codec and more data, even at 1080p.
     public static func make(for destination: PublishDestination, quality: PublishQuality, sourceSize: CGSize) -> OutputSpec {
         let (longSide, shortSide, bitsPerPixel): (Double, Double, Double)
         switch (destination, quality) {

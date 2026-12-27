@@ -149,6 +149,29 @@ public enum LowLightCurve {
     }
 }
 
+// MARK: - Keeping up
+
+/// Watches how long each camera frame takes. On a Mac that can't keep up
+/// with 30 fps it gives up grain removal, the costliest refinement: smooth
+/// video matters more than the last bit of polish.
+public struct ProcessingBudget: Sendable {
+    /// A frame lasts 33 ms at 30 fps; leave some room for everything else.
+    public static let limit = 28.0
+    public private(set) var allowsGrainRemoval = true
+    private var average = 0.0
+    private var frames = 0
+
+    public init() {}
+
+    public mutating func record(milliseconds: Double) {
+        frames += 1
+        // The first frames include one-time setup.
+        guard frames > 10 else { return }
+        average = average == 0 ? milliseconds : average * 0.92 + milliseconds * 0.08
+        if frames > 40, average > Self.limit { allowsGrainRemoval = false }
+    }
+}
+
 // MARK: - Camera formats
 
 /// One mode a webcam offers.

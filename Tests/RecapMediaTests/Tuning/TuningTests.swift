@@ -25,54 +25,6 @@ final class TuneSharpening: PictureTestCase {
     }
 }
 
-final class TuneMask: PictureTestCase {
-    func testVariants() throws {
-        let dir = ProcessInfo.processInfo.environment["RECAP_PORTRAITS"] ?? ""
-        let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".image.jpg") }.sorted().prefix(6)
-        report("filters: \(CIFilter.filterNames(inCategories: nil).filter { $0.contains("Guided") || $0.contains("EdgePreserve") || $0.contains("Segment") || $0.contains("Matt") })")
-        var sums: [String: Double] = [:], order: [String] = []
-        for file in files {
-            let base = URL(fileURLWithPath: dir).appendingPathComponent(file)
-            let photo = CIImage(contentsOf: base)!, size = photo.extent.size, w = size.width.asInt
-            let truth = CIImage(contentsOf: URL(fileURLWithPath: base.path.replacingOccurrences(of: ".image.jpg", with: ".mask.png")), options: [.colorSpace: NSNull()])!
-            func values(_ i: CIImage) -> [Double] {
-                var out = [UInt8](repeating: 0, count: w * size.height.asInt * 4)
-                context.render(i, toBitmap: &out, rowBytes: w * 4, bounds: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: nil)
-                return stride(from: 0, to: out.count, by: 4).map { Double(out[$0]) / 255 }
-            }
-            let t = values(truth), band = values(ImageTools.blurred(truth, sigma: 6)).map { $0 > 0.03 && $0 < 0.97 }
-            func note(_ name: String, _ image: CIImage) {
-                let m = values(image); var sum = 0.0, n = 0
-                for i in m.indices where band[i] { sum += abs(m[i] - t[i]); n += 1 }
-                if sums[name] == nil { order.append(name) }
-                sums[name, default: 0] += sum / Double(max(1, n)) / Double(files.count)
-            }
-            for (q, level) in [("balanced", VNGeneratePersonSegmentationRequest.QualityLevel.balanced), ("accurate", .accurate)] {
-                let request = VNGeneratePersonSegmentationRequest(); request.qualityLevel = level; request.outputPixelFormat = kCVPixelFormatType_OneComponent8
-                try VNImageRequestHandler(cvPixelBuffer: buffer(photo, size)).perform([request])
-                let result = request.results!.first!.pixelBuffer
-                if file == files.first { report("\(q) mask \(CVPixelBufferGetWidth(result))x\(CVPixelBufferGetHeight(result)) for \(Int(size.width))x\(Int(size.height))") }
-                let managed = CIImage(cvPixelBuffer: result), plain = CIImage(cvPixelBuffer: result, options: [.colorSpace: NSNull()])
-                let big = ImageTools.resample(plain, crop: plain.extent, to: size)
-                note("\(q) old way", ImageTools.blurred(ImageTools.resample(managed, crop: managed.extent, to: size), sigma: 2.5))
-                note("\(q) plain", big)
-                for (lo, hi) in [(0.1, 0.9), (0.2, 0.8), (0.3, 0.9), (0.3, 0.7)] { note("\(q) plain levels \(lo)-\(hi)", ImageTools.levels(big, low: lo, high: hi)) }
-                for r in [4.0, 8.0, 16.0] { for eps in [0.0001, 0.001, 0.01] {
-                    guard let f = CIFilter(name: "CIGuidedFilter") else { continue }
-                    f.setValue(big.clampedToExtent(), forKey: kCIInputImageKey); f.setValue(photo.clampedToExtent(), forKey: "inputGuideImage")
-                    f.setValue(r, forKey: kCIInputRadiusKey); f.setValue(eps, forKey: "inputEpsilon")
-                    if let o = f.outputImage?.cropped(to: photo.extent) { note("\(q) guided r\(r) e\(eps)", o); note("\(q) guided r\(r) e\(eps) levels .2-.8", ImageTools.levels(o, low: 0.2, high: 0.8)) }
-                } }
-                for (sp, l) in [(3.0, 0.15), (5.0, 0.1), (5.0, 0.05), (8.0, 0.1)] {
-                    let f = CIFilter.edgePreserveUpsample(); f.inputImage = photo; f.smallImage = plain; f.spatialSigma = Float(sp); f.lumaSigma = Float(l)
-                    if let o = f.outputImage?.cropped(to: photo.extent) { note("\(q) upsample s\(sp) l\(l)", o); note("\(q) upsample s\(sp) l\(l) levels .2-.8", ImageTools.levels(o, low: 0.2, high: 0.8)) }
-                }
-            }
-        }
-        for name in order { report("mask \(name): \(sums[name]!)") }
-    }
-}
-
 final class TuneSpeed: PictureTestCase {
     func time(_ name: String, _ n: Int = 12, _ body: () -> Void) {
         body(); body()
@@ -105,10 +57,8 @@ final class TuneSpeed: PictureTestCase {
         time("denoiser alone") { _ = d.apply(CIImage(cvPixelBuffer: input), noise: 0, context: ctx) }
         time("resize alone") { ctx.render(ImageTools.resample(CIImage(cvPixelBuffer: input), crop: crop, to: tall), to: out, bounds: CGRect(origin: .zero, size: tall), colorSpace: VideoColor.videoSpace) }
         time("copy alone") { ctx.render(CIImage(cvPixelBuffer: input), to: out, bounds: CGRect(origin: .zero, size: tall), colorSpace: VideoColor.videoSpace) }
-        for (q, level) in [("balanced", VNGeneratePersonSegmentationRequest.QualityLevel.balanced), ("accurate", .accurate)] {
-            let r = VNGeneratePersonSegmentationRequest(); r.qualityLevel = level
-            time("vision \(q)", 4) { try? VNImageRequestHandler(cvPixelBuffer: input).perform([r]) }
-        }
+        let r = VNGeneratePersonSegmentationRequest(); r.qualityLevel = .balanced
+        time("vision balanced", 4) { try? VNImageRequestHandler(cvPixelBuffer: input).perform([r]) }
     }
 }
 

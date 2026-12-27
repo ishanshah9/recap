@@ -14,40 +14,19 @@ permissions:
   contents: read
 
 jobs:
-  app:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Generate the Xcode project
-        run: |
-          xcodebuild -version
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate --spec project.yml
-      - name: Build the app
-        run: ./scripts/ci-xcodebuild.sh -scheme Recap build
-
   core-tests:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: swift test 2>&1 | tail -40; exit ${PIPESTATUS[0]}
 
-  picture-quality:
+  mac:
     runs-on: macos-26
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        tests:
-          - CameraPictureTests ExportTests TuneSharpening TuneColor
-          - BackgroundEdgeTests TuneMask
-          - SpeedTests TuneSpeed
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Fetch test portraits
-        if: contains(matrix.tests, 'Edge')
         continue-on-error: true
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -55,12 +34,14 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" scripts/fetch-portraits.py "$RUNNER_TEMP/portraits" 8
       - name: Generate the Xcode project
         run: |
+          xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate --spec project.yml
-      - name: Measure
+      - name: Measure picture quality
         env:
           TEST_RUNNER_RECAP_PORTRAITS: ${{ runner.temp }}/portraits
           TEST_RUNNER_RECAP_FRAMES: "1"
-        run: |
-          args=(); for t in ${{ matrix.tests }}; do args+=("-only-testing:RecapMediaTests/$t"); done
-          ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests "${args[@]}" test
+        run: ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests test
+      - name: Build the app
+        if: always()
+        run: ./scripts/ci-xcodebuild.sh -scheme Recap build
