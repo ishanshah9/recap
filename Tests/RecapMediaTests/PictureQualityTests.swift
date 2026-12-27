@@ -107,6 +107,11 @@ final class SkinTests: PictureTestCase {
         for i in 0..<120 { c.fillEllipse(in: CGRect(x: (i * 67) % 390, y: (i * 131) % 390, width: 7, height: 7)) }
         c.setFillColor(CGColor(srgbRed: 0.2, green: 0.14, blue: 0.1, alpha: 1)); c.fill(CGRect(x: 100, y: 290, width: 200, height: 14))
         let face = CIImage(cgImage: c.makeImage()!)
+        for d in [40.0, 60, 90] { for l in [0.02, 0.035, 0.05, 0.08] as [Float] {
+            let p = pixels(CameraEffectsRenderer.smoothedSkin(face, faceWidth: 300, detail: d, edge: l), size)
+            let v = (220..<380).flatMap { y in (20..<380).map { p[y * 400 + $0] } }, m = v.reduce(0, +) / Double(v.count)
+            report("skin try detail \(d) edge \(l): blotches \((v.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(v.count)).squareRoot()), brow \(p[60 * 400 + 200] - p[103 * 400 + 200])")
+        } }
         let out = CameraEffectsRenderer.smoothedSkin(face, faceWidth: 300)
         let a = pixels(face, size), b = pixels(out, size)
         func spread(_ p: [Double]) -> Double {
@@ -231,7 +236,7 @@ final class ExportTests: PictureTestCase {
             let bytes = try FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int ?? 0
             report("export \(destination) \(quality): \(spec.width)x\(spec.height), PSNR \(psnr(result, reference)) dB, brightness shift \(shift)/255, detail \(detail(result, width: spec.width)) of \(detail(reference, width: spec.width)), \(bytes / 1000) KB")
             XCTAssertLessThan(abs(shift), 3, "colors changed")
-            XCTAssertGreaterThan(psnr(result, reference), 30)
+            XCTAssertGreaterThan(psnr(result, reference), 34)
             save(frame, "export-\(destination)-\(quality)")
         }
     }

@@ -107,7 +107,7 @@ final class CameraEffectsRenderer {
         // 3. Sharpen: webcams are soft, and enlarging a crop softens more.
         // Less in the dark, where it would mostly sharpen grain.
         let enlarged = min(1, max(0, Double(scale) - 1))
-        image = ImageTools.sharpened(image, amount: (0.1 + 0.15 * enlarged) * (1 - 0.8 * exposure.noise), radius: 1.6 * max(1, Double(scale)))
+        image = ImageTools.sharpened(image, amount: (0.1 + 0.13 * enlarged) * (1 - 0.8 * exposure.noise), radius: 1.1 * max(1, Double(scale)))
 
         // 4. Brighten a dark room.
         if exposure.ev > 0.02 { image = brighten(image, ev: exposure.ev) }
@@ -262,15 +262,15 @@ final class CameraEffectsRenderer {
     /// Evens out blotches while leaving strong edges (eyes, lips) alone:
     /// shrinks the picture, then enlarges it again guided by the original's
     /// edges.
-    static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat) -> CIImage {
+    static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat, detail: CGFloat = 60, edge: Float = 0.05) -> CIImage {
         let extent = image.extent
-        let k = min(1, 40 / max(faceWidth, 1))
+        let k = min(1, detail / max(faceWidth, 1))
         let small = CGSize(width: max(8, (extent.width * k).rounded()), height: max(8, (extent.height * k).rounded()))
         let f = CIFilter.edgePreserveUpsample()
         f.inputImage = image
         f.smallImage = ImageTools.resample(image, crop: extent, to: small)
         f.spatialSigma = 2
-        f.lumaSigma = 0.12
+        f.lumaSigma = edge
         return f.outputImage?.cropped(to: extent) ?? image
     }
 

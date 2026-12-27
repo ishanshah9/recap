@@ -175,13 +175,13 @@ enum VideoExporter {
     private static func videoComposition(for asset: AVAsset, spec: OutputSpec, sourceSize: CGSize) async throws -> AVVideoComposition {
         let size = spec.size
         let scale = Double(size.height / sourceSize.height)
-        // Resizing always softens a little; put that back.
-        let sharpen = abs(scale - 1) < 0.001 ? 0 : 0.25
+        // Enlarging softens a little; put that back. Shrinking doesn't.
+        let sharpen = scale > 1.01 ? 0.15 : 0
         let composition = try await AVMutableVideoComposition.videoComposition(with: asset) { request in
             // Frames arrive upright, at the recording's size.
             let source = request.sourceImage
             let picture = ImageTools.resample(source, crop: source.extent, to: size)
-            request.finish(with: ImageTools.sharpened(picture, amount: sharpen, radius: 1.2 * max(1, scale)), context: nil)
+            request.finish(with: ImageTools.sharpened(picture, amount: sharpen, radius: 1.1 * max(1, scale)), context: nil)
         }
         composition.renderSize = size
         composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(spec.frameRate))

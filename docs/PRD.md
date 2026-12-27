@@ -78,7 +78,7 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 - Zoom-style effects, live in a **Camera Effects** window with preview:
   - Background (blur ×2, 5 gradients, color, image)
   - Touch up (skin smoothing on detected faces)
-  - Low-light adjustment (Auto/Manual, with noise reduction)
+  - Low-light adjustment (Auto/Manual). Auto leaves a normally lit face alone. Grain is averaged out over time where nothing moves, instead of blurring each frame
   - Studio light (face key light plus vignette)
   - Warmth and looks (Natural/Warm/Cool/Vivid/Film/Mono)
   - Mirror toggle
@@ -88,7 +88,7 @@ Recording a quick walkthrough is easy. The parts around it are slow: remembering
 
 ### 5.2c Publishing
 - **Publish** in the editor exports H.264/AAC MP4 for YouTube, Shorts, X or LinkedIn from the original recording plus edits.
-- It fits the platform's resolution box (1080p; 1440p for YouTube at Best) without distorting vertical video, and sets the bitrate (~5/8/16 Mbps). The index goes at the front of the file.
+- It fits the platform's resolution box (1080p; 1440p for YouTube at Best) without distorting vertical video, and sets the bitrate (~6/10/16 Mbps at 1080p). Best for YouTube brings 1080p landscape up to 1440p. The index goes at the front of the file.
 - It shows the estimated file size and platform warnings (Shorts must be vertical and ≤3 min; X ≤2:20 and 512 MB; LinkedIn ≤15 min).
 - It can also write an `.srt` captions file from the transcript.
 - The chat copy (`final.mp4`) uses the same encoder with a smaller preset, which fixes vertical videos being shrunk by the old 1920×1080 preset.

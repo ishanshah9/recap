@@ -16,10 +16,11 @@ final class TemporalDenoiser {
         var result = image
         if let history, CVPixelBufferGetWidth(history) == Int(extent.width), CVPixelBufferGetHeight(history) == Int(extent.height) {
             let previous = CIImage(cvPixelBuffer: history, options: [.colorSpace: VideoColor.linear])
-            // Compare slightly blurred copies, so grain doesn't count as movement.
+            // Compare slightly blurred copies, so grain doesn't count as
+            // movement. Half size is plenty for that, and much quicker.
             let difference = CIFilter.differenceBlendMode()
-            difference.inputImage = Self.display(ImageTools.blurred(image, sigma: 2))
-            difference.backgroundImage = Self.display(ImageTools.blurred(previous, sigma: 2))
+            difference.inputImage = Self.preview(image)
+            difference.backgroundImage = Self.preview(previous)
             if let d = difference.outputImage {
                 let gray = CIFilter.maximumComponent()
                 gray.inputImage = d
@@ -27,8 +28,9 @@ final class TemporalDenoiser {
                 let moving = still * 2.5                    // above this: movement
                 let newest = 0.5 - 0.28 * noise             // share of the new frame where still
                 // Widen moving areas a little so edges don't leave a trail.
-                let spread = ImageTools.blurred((gray.outputImage ?? d).cropped(to: extent), sigma: 3)
+                let spread = ImageTools.blurred((gray.outputImage ?? d).cropped(to: Self.half(extent)), sigma: 1.5)
                 let weight = ImageTools.levels(spread, low: still, high: moving, floor: newest)
+                    .clampedToExtent().transformed(by: CGAffineTransform(scaleX: 2, y: 2)).cropped(to: extent)
                 result = ImageTools.blend(image, over: previous, mask: weight).cropped(to: extent)
             }
         }
@@ -38,11 +40,16 @@ final class TemporalDenoiser {
         return CIImage(cvPixelBuffer: next, options: [.colorSpace: VideoColor.linear])
     }
 
-    /// Core Image works in linear light, where differences in dark areas look
-    /// tiny. Compare brightness the way it's seen instead.
-    private static func display(_ image: CIImage) -> CIImage {
+    private static func half(_ extent: CGRect) -> CGRect {
+        CGRect(x: 0, y: 0, width: (extent.width / 2).rounded(.up), height: (extent.height / 2).rounded(.up))
+    }
+
+    /// A small, soft copy with brightness as it's seen: Core Image works in
+    /// linear light, where differences in dark areas look tiny.
+    private static func preview(_ image: CIImage) -> CIImage {
+        let small = image.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5)).cropped(to: half(image.extent))
         let f = CIFilter.linearToSRGBToneCurve()
-        f.inputImage = image
-        return f.outputImage ?? image
+        f.inputImage = ImageTools.blurred(small, sigma: 1)
+        return f.outputImage ?? small
     }
 }

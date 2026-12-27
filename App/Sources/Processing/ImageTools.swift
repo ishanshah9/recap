@@ -6,14 +6,15 @@ import RecapCore
 /// How Recap's video files are encoded and labelled: standard HD video
 /// color. Pixels must be rendered in `videoSpace` to match the label;
 /// writing sRGB values under a Rec. 709 label makes the file look paler
-/// than the preview.
+/// than the preview. It has to be the CoreMedia variant: macOS plays Rec.
+/// 709 video with that curve, and the plain `itur_709` one is off by far.
 enum VideoColor {
     static let rec709: [String: Any] = [
         AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
     ]
-    static let videoSpace = CGColorSpace(name: CGColorSpace.itur_709)!
+    static let videoSpace = CGColorSpace(name: CGColorSpace.coreMedia709)!
     static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 }
