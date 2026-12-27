@@ -5,8 +5,8 @@ import RecapCore
 import Vision
 import XCTest
 
-/// Measures what the camera and export code do to a picture. Set
-/// RECAP_FRAMES to a folder to also save example frames there.
+/// Helpers to measure what the camera and export code do to a picture. Set
+/// RECAP_FRAMES=1 to also print example frames to the log.
 class PictureTestCase: XCTestCase {
     let context = CIContext()
     let hd = CGSize(width: 1920, height: 1080)

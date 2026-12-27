@@ -52,17 +52,6 @@ final class CameraPictureTests: PictureTestCase {
             report("grain \(name): PSNR \(before) -> \(after) dB, detail \(detail(pixels(CIImage(cvPixelBuffer: last), hd), width: w)) -> \(detail(pixels(out, hd), width: w)), real \(detail(reference, width: w))")
             XCTAssertGreaterThan(after, before + 3)
         }
-        // The whole pipeline, old and new.
-        var e = CameraEffects(); e.lowLight = .off
-        let new = CameraEffectsRenderer(), old = OldRenderer()
-        var a = clean, b = clean
-        for i in 0..<12 {
-            let input = grain(clean, amount: 4, seed: i + 1)
-            a = old.process(input, effects: e, wantMask: false, wantFaces: false).image
-            b = new.process(input, effects: e, wantMask: false, wantFaces: false, framing: full(hd)).image
-        }
-        report("pipeline: old PSNR \(psnr(pixels(a, hd), reference)) detail \(detail(pixels(a, hd), width: w)); new PSNR \(psnr(pixels(b, hd), reference)) detail \(detail(pixels(b, hd), width: w))")
-        save(a, "pipeline-old", crop: CGRect(x: 200, y: 200, width: 700, height: 400)); save(b, "pipeline-new", crop: CGRect(x: 200, y: 200, width: 700, height: 400))
     }
 
     func testMovementLeavesNoTrail() {
@@ -107,11 +96,6 @@ final class SkinTests: PictureTestCase {
         for i in 0..<120 { c.fillEllipse(in: CGRect(x: (i * 67) % 390, y: (i * 131) % 390, width: 7, height: 7)) }
         c.setFillColor(CGColor(srgbRed: 0.2, green: 0.14, blue: 0.1, alpha: 1)); c.fill(CGRect(x: 100, y: 290, width: 200, height: 14))
         let face = CIImage(cgImage: c.makeImage()!)
-        for d in [40.0, 60, 90] { for l in [0.02, 0.035, 0.05, 0.08] as [Float] {
-            let p = pixels(CameraEffectsRenderer.smoothedSkin(face, faceWidth: 300, detail: d, edge: l), size)
-            let v = (220..<380).flatMap { y in (20..<380).map { p[y * 400 + $0] } }, m = v.reduce(0, +) / Double(v.count)
-            report("skin try detail \(d) edge \(l): blotches \((v.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(v.count)).squareRoot()), brow \(p[60 * 400 + 200] - p[103 * 400 + 200])")
-        } }
         let out = CameraEffectsRenderer.smoothedSkin(face, faceWidth: 300)
         let a = pixels(face, size), b = pixels(out, size)
         func spread(_ p: [Double]) -> Double {
@@ -123,7 +107,7 @@ final class SkinTests: PictureTestCase {
         let browBefore = a[60 * 400 + 200] - a[103 * 400 + 200], browAfter = b[60 * 400 + 200] - b[103 * 400 + 200]
         report("skin blotches \(spread(a)) -> \(spread(b)), brow contrast \(browBefore) -> \(browAfter), tone \(mean(a)) -> \(mean(b))")
         XCTAssertLessThan(spread(b), spread(a) * 0.6)
-        XCTAssertGreaterThan(browAfter, browBefore * 0.85)
+        XCTAssertGreaterThan(browAfter, browBefore * 0.95)
         XCTAssertEqual(mean(a), mean(b), accuracy: 3)
         save(face, "skin-before"); save(out, "skin-after")
     }
@@ -144,7 +128,7 @@ final class BackgroundEdgeTests: PictureTestCase {
             let size = photo.extent.size, w = size.width.asInt
             let framing = CameraEffectsRenderer.Framing(crop: photo.extent, size: size, mirror: false)
 
-            // The previous version's mask.
+            // The plain way: enlarge Vision's mask and blur it.
             let request = VNGeneratePersonSegmentationRequest()
             request.qualityLevel = .balanced; request.outputPixelFormat = kCVPixelFormatType_OneComponent8
             try VNImageRequestHandler(cvPixelBuffer: buffer(photo, size)).perform([request])

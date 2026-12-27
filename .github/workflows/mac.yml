@@ -5,6 +5,11 @@ name: Mac build
 on:
   push:
   workflow_dispatch:
+    inputs:
+      frames:
+        description: Print example frames to the log (base64 JPEG)
+        type: boolean
+        default: false
 
 concurrency:
   group: mac-${{ github.ref }}
@@ -40,7 +45,7 @@ jobs:
       - name: Measure picture quality
         env:
           TEST_RUNNER_RECAP_PORTRAITS: ${{ runner.temp }}/portraits
-          TEST_RUNNER_RECAP_FRAMES: "1"
+          TEST_RUNNER_RECAP_FRAMES: ${{ inputs.frames && '1' || '0' }}
         run: ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests test
       - name: Build the app
         if: always()

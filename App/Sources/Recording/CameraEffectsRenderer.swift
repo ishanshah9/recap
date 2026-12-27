@@ -262,15 +262,15 @@ final class CameraEffectsRenderer {
     /// Evens out blotches while leaving strong edges (eyes, lips) alone:
     /// shrinks the picture, then enlarges it again guided by the original's
     /// edges.
-    static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat, detail: CGFloat = 60, edge: Float = 0.05) -> CIImage {
+    static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat) -> CIImage {
         let extent = image.extent
-        let k = min(1, detail / max(faceWidth, 1))
+        let k = min(1, 40 / max(faceWidth, 1))
         let small = CGSize(width: max(8, (extent.width * k).rounded()), height: max(8, (extent.height * k).rounded()))
         let f = CIFilter.edgePreserveUpsample()
         f.inputImage = image
         f.smallImage = ImageTools.resample(image, crop: extent, to: small)
         f.spatialSigma = 2
-        f.lumaSigma = edge
+        f.lumaSigma = 0.035
         return f.outputImage?.cropped(to: extent) ?? image
     }
 
