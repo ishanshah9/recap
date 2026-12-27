@@ -37,9 +37,17 @@ jobs:
   picture-quality:
     runs-on: macos-26
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - CameraPictureTests ExportTests TuneSharpening TuneColor
+          - BackgroundEdgeTests TuneMask
+          - SpeedTests TuneSpeed
     steps:
       - uses: actions/checkout@v4
       - name: Fetch test portraits
+        if: contains(matrix.tests, 'Edge')
         continue-on-error: true
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -52,12 +60,7 @@ jobs:
       - name: Measure
         env:
           TEST_RUNNER_RECAP_PORTRAITS: ${{ runner.temp }}/portraits
-          TEST_RUNNER_RECAP_FRAMES: ${{ runner.temp }}/frames
-        run: ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests test
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: frames
-          path: ${{ runner.temp }}/frames
-          retention-days: 1
-          if-no-files-found: ignore
+          TEST_RUNNER_RECAP_FRAMES: "1"
+        run: |
+          args=(); for t in ${{ matrix.tests }}; do args+=("-only-testing:RecapMediaTests/$t"); done
+          ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests "${args[@]}" test

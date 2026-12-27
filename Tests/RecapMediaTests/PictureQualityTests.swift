@@ -5,96 +5,7 @@ import RecapCore
 import Vision
 import XCTest
 
-/// Measures what the camera and export code do to a picture. Set
-/// RECAP_FRAMES to a folder to also save example frames there.
-final class PictureQualityTests: XCTestCase {
-    private let context = CIContext()
-    private let hd = CGSize(width: 1920, height: 1080)
-
-    // MARK: Helpers
-
-    private func buffer(_ image: CIImage, _ size: CGSize) -> CVPixelBuffer {
-        let b = ImageTools.makeBuffer(size)!
-        context.render(image, to: b, bounds: CGRect(origin: .zero, size: size), colorSpace: VideoColor.sRGB)
-        CVBufferSetAttachment(b, kCVImageBufferCGColorSpaceKey, VideoColor.sRGB, .shouldPropagate)
-        return b
-    }
-
-    private func gray(_ v: Double, _ size: CGSize) -> CIImage {
-        CIImage(color: CIColor(red: v, green: v, blue: v, colorSpace: VideoColor.sRGB)!).cropped(to: CGRect(origin: .zero, size: size))
-    }
-
-    /// Green channel as displayed, 0…255, top row first.
-    private func pixels(_ image: CIImage, _ size: CGSize) -> [Double] {
-        let w = Int(size.width), h = Int(size.height)
-        var out = [UInt8](repeating: 0, count: w * h * 4)
-        context.render(image, toBitmap: &out, rowBytes: w * 4, bounds: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: VideoColor.sRGB)
-        return stride(from: 1, to: out.count, by: 4).map { Double(out[$0]) }
-    }
-
-    private func psnr(_ a: [Double], _ b: [Double]) -> Double {
-        let mse = zip(a, b).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) } / Double(a.count)
-        return 10 * log10(255 * 255 / max(mse, 1e-9))
-    }
-
-    /// Average difference between neighbouring pixels: how much fine detail there is.
-    private func detail(_ p: [Double], width: Int) -> Double {
-        var sum = 0.0, n = 0
-        for y in stride(from: 0, to: p.count / width, by: 2) {
-            for x in 0..<(width - 1) { sum += abs(p[y * width + x] - p[y * width + x + 1]); n += 1 }
-        }
-        return sum / Double(n)
-    }
-
-    /// Shapes, thin lines and text, like a screen or a detailed room.
-    private func scene(_ size: CGSize, offset: CGFloat = 0) -> CIImage {
-        let c = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
-                          space: VideoColor.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        c.setFillColor(CGColor(red: 0.45, green: 0.42, blue: 0.4, alpha: 1)); c.fill(CGRect(origin: .zero, size: size))
-        for i in 0..<24 {
-            let v = Double(i) / 24
-            c.setFillColor(CGColor(red: 0.2 + 0.6 * v, green: 0.7 - 0.4 * v, blue: 0.3 + 0.3 * v, alpha: 1))
-            c.fill(CGRect(x: CGFloat(i) * size.width / 24, y: size.height * 0.6, width: size.width / 48, height: size.height * 0.3))
-        }
-        c.setStrokeColor(CGColor(gray: 0.08, alpha: 1)); c.setLineWidth(2)
-        for i in 0..<60 {
-            c.move(to: CGPoint(x: CGFloat(i) * 32, y: 40)); c.addLine(to: CGPoint(x: CGFloat(i) * 32 + 220, y: size.height * 0.5)); c.strokePath()
-        }
-        c.setFillColor(CGColor(gray: 0.95, alpha: 1))
-        c.fillEllipse(in: CGRect(x: 300 + offset, y: size.height * 0.3, width: 260, height: 260))
-        return CIImage(cgImage: c.makeImage()!)
-    }
-
-    private func grain(_ image: CIImage, amount: Double, seed: CGFloat) -> CIImage {
-        let noise = CIFilter.randomGenerator().outputImage!
-            .transformed(by: CGAffineTransform(translationX: -seed * 137, y: -seed * 91)).cropped(to: image.extent)
-        // Zero-mean gray noise, added to the picture as displayed.
-        let m = CIFilter.colorMatrix()
-        m.inputImage = noise
-        for (key, _) in [("inputRVector", 0), ("inputGVector", 1), ("inputBVector", 2)] {
-            m.setValue(CIVector(x: amount, y: 0, z: 0, w: 0), forKey: key)
-        }
-        m.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-        m.biasVector = CIVector(x: -amount / 2, y: -amount / 2, z: -amount / 2, w: 1)
-        let add = CIFilter.additionCompositing()
-        add.inputImage = m.outputImage!
-        add.backgroundImage = image
-        return add.outputImage!.cropped(to: image.extent)
-    }
-
-    private func save(_ image: CIImage, _ name: String) {
-        guard let dir = ProcessInfo.processInfo.environment["RECAP_FRAMES"], !dir.isEmpty else { return }
-        let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".jpg")
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? context.writeJPEGRepresentation(of: image, to: url, colorSpace: VideoColor.sRGB, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.85])
-    }
-
-    private func report(_ text: String) { print("RESULT \(text)") }
-
-    private func full(_ size: CGSize) -> (CGRect, CGRect?) -> CameraEffectsRenderer.Framing {
-        { frame, _ in .init(crop: frame, size: size, mirror: false) }
-    }
-
+final class CameraPictureTests: PictureTestCase {
     // MARK: Camera
 
     func testBrightnessIsMeasuredAsDisplayed() {
@@ -129,26 +40,29 @@ final class PictureQualityTests: XCTestCase {
     }
 
     func testGrainIsRemovedAndDetailKept() {
-        let clean = scene(hd)
-        let reference = pixels(clean, hd)
-        let renderer = CameraEffectsRenderer()
-        var e = CameraEffects(); e.lowLight = .off
-        var noisy = clean, out = clean
-        for i in 0..<20 {
-            noisy = grain(clean, amount: 0.05, seed: CGFloat(i + 1))
-            out = renderer.process(buffer(noisy, hd), effects: e, wantMask: false, wantFaces: false, framing: full(hd)).image
+        let clean = scene(hd), reference = pixels(clean, hd), w = hd.width.asInt
+        for (name, amount, noise) in [("bright", 4.0, 0.0), ("dark", 10.0, 1.0)] {
+            let denoiser = TemporalDenoiser()
+            var out = clean, last = buffer(clean, hd)
+            for i in 0..<15 {
+                last = grain(clean, amount: amount, seed: i + 1)
+                out = denoiser.apply(CIImage(cvPixelBuffer: last), noise: noise, context: context)
+            }
+            let before = psnr(pixels(CIImage(cvPixelBuffer: last), hd), reference), after = psnr(pixels(out, hd), reference)
+            report("grain \(name): PSNR \(before) -> \(after) dB, detail \(detail(pixels(CIImage(cvPixelBuffer: last), hd), width: w)) -> \(detail(pixels(out, hd), width: w)), real \(detail(reference, width: w))")
+            XCTAssertGreaterThan(after, before + 3)
         }
-        let denoiser = TemporalDenoiser()
-        var steady = clean
-        for i in 0..<20 { steady = denoiser.apply(CIImage(cvPixelBuffer: buffer(grain(clean, amount: 0.05, seed: CGFloat(i + 1)), hd)), noise: 0, context: context) }
-        let before = psnr(pixels(noisy, hd), reference), after = psnr(pixels(steady, hd), reference)
-        let old = CIFilter.noiseReduction()
-        old.inputImage = clean; old.noiseLevel = 0.01; old.sharpness = 0.45
-        let w = hd.width.asInt
-        report("grain PSNR \(before) -> \(after) dB")
-        report("detail clean \(detail(reference, width: w)), old noise reduction \(detail(pixels(old.outputImage!.cropped(to: clean.extent), hd), width: w)), new \(detail(pixels(out, hd), width: w))")
-        XCTAssertGreaterThan(after, before + 3)
-        save(noisy, "grain-before"); save(out, "grain-after")
+        // The whole pipeline, old and new.
+        var e = CameraEffects(); e.lowLight = .off
+        let new = CameraEffectsRenderer(), old = OldRenderer()
+        var a = clean, b = clean
+        for i in 0..<12 {
+            let input = grain(clean, amount: 4, seed: i + 1)
+            a = old.process(input, effects: e, wantMask: false, wantFaces: false).image
+            b = new.process(input, effects: e, wantMask: false, wantFaces: false, framing: full(hd)).image
+        }
+        report("pipeline: old PSNR \(psnr(pixels(a, hd), reference)) detail \(detail(pixels(a, hd), width: w)); new PSNR \(psnr(pixels(b, hd), reference)) detail \(detail(pixels(b, hd), width: w))")
+        save(a, "pipeline-old", crop: CGRect(x: 200, y: 200, width: 700, height: 400)); save(b, "pipeline-new", crop: CGRect(x: 200, y: 200, width: 700, height: 400))
     }
 
     func testMovementLeavesNoTrail() {
@@ -160,7 +74,6 @@ final class PictureQualityTests: XCTestCase {
         let p = psnr(pixels(out, hd), pixels(scene(hd, offset: 330), hd))
         report("moving object PSNR \(p) dB")
         XCTAssertGreaterThan(p, 36)
-        save(out, "motion")
     }
 
     /// A 9:16 crop from a 1080p webcam, enlarged to 1080×1920.
@@ -181,7 +94,9 @@ final class PictureQualityTests: XCTestCase {
         XCTAssertGreaterThan(detail(pixels(out, size), width: 1080), detail(pixels(old, size), width: 1080))
         save(old, "vertical-old"); save(out, "vertical-new")
     }
+}
 
+final class BackgroundEdgeTests: PictureTestCase {
     // MARK: Background edges (portraits with hand-made cutouts, if provided)
 
     func testBackgroundEdges() throws {
@@ -239,7 +154,9 @@ final class PictureQualityTests: XCTestCase {
         report("edges average: old \(oldTotal / Double(files.count)), new \(newTotal / Double(files.count))")
         XCTAssertLessThan(newTotal, oldTotal)
     }
+}
 
+final class SpeedTests: PictureTestCase {
     // MARK: Speed
 
     func testKeepsUpWithThirtyFrames() {
@@ -257,7 +174,9 @@ final class PictureQualityTests: XCTestCase {
             report("speed, \(name): \((CFAbsoluteTimeGetCurrent() - start) / 60 * 1000) ms per frame")
         }
     }
+}
 
+final class ExportTests: PictureTestCase {
     // MARK: Export
 
     /// Records two seconds of a test scene, exports it, and compares frames.
@@ -288,35 +207,4 @@ final class PictureQualityTests: XCTestCase {
             save(frame, "export-\(destination)-\(quality)")
         }
     }
-
-    private func record(_ image: CIImage, size: CGSize, to url: URL) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
-            AVVideoColorPropertiesKey: VideoColor.rec709,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: OutputSpec.captureBitrate(width: Int(size.width), height: Int(size.height), frameRate: 30)],
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        writer.add(input)
-        XCTAssertTrue(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-        let b = ImageTools.makeBuffer(size)!
-        context.render(image, to: b, bounds: CGRect(origin: .zero, size: size), colorSpace: VideoColor.videoSpace)
-        for (key, value) in [
-            (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
-            (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
-            (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
-        ] { CVBufferSetAttachment(b, key, value, .shouldPropagate) }
-        for i in 0..<60 {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
-            XCTAssertTrue(adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        XCTAssertEqual(writer.status, .completed)
-    }
-}
-
-private extension CGFloat {
-    var asInt: Int { Int(self) }
 }
