@@ -4,121 +4,158 @@ import CoreImage.CIFilterBuiltins
 import RecapCore
 import Vision
 
-/// Applies `CameraEffects` to webcam frames with Core Image and Vision.
-/// Used only on the camera queue.
+/// Turns raw webcam frames into the finished picture with Core Image and
+/// Vision. Used only on the camera queue.
 ///
-/// Per frame, in order: noise reduction → low-light boost → warmth → look →
-/// studio light → touch-up → background. Faces are detected every few
-/// frames; the person mask (for backgrounds and the cutout bubble) every frame.
+/// Per frame, in order: grain removal → crop, mirror and resize → sharpening
+/// → low-light curve → warmth and look → studio light → touch-up →
+/// background. Everything after the resize works on the picture that ends up
+/// in the video, so detail is only resampled once.
 final class CameraEffectsRenderer {
     let context = CIContext(options: [.cacheIntermediates: false])
 
+    /// Which part of the camera picture to use, and the size to make it.
+    struct Framing: Equatable {
+        var crop: CGRect
+        var size: CGSize
+        var mirror: Bool
+    }
+
     struct Output {
+        /// The finished picture, `Framing.size` large, origin bottom-left.
         var image: CIImage
         /// Person mask (white = you), when a background or cutout needed one.
         var mask: CIImage?
-        /// Largest face, in image coordinates (origin bottom-left).
-        var face: CGRect?
         /// Bounding box of the person mask, measured every few frames.
         var personBox: CGRect?
     }
 
     private let segmentation: VNGeneratePersonSegmentationRequest = {
         let r = VNGeneratePersonSegmentationRequest()
-        r.qualityLevel = .balanced
+        r.qualityLevel = .accurate
         r.outputPixelFormat = kCVPixelFormatType_OneComponent8
         return r
     }()
     private let faceRequest = VNDetectFaceRectanglesRequest()
+    private let denoiser = TemporalDenoiser()
+    private let visionPool = BufferPool()
+    private let maskPool = BufferPool(format: kCVPixelFormatType_OneComponent8)
+    private var previousMask: (image: CIImage, framing: Framing)?
+    private var maskMilliseconds = 0.0
     private var exposure = ExposureController()
+    private var curve: (ev: Double, data: Data)?
     private var frame = 0
     private var faces: [CGRect] = []
     private var personBox: CGRect?
     private var background: (key: String, image: CIImage)?
 
-    func process(_ pixelBuffer: CVPixelBuffer, effects e: CameraEffects, wantMask: Bool, wantFaces: Bool) -> Output {
-        var image = CIImage(cvPixelBuffer: pixelBuffer)
-        let extent = image.extent
+    /// Call when the camera or its mode changes.
+    func reset() {
+        denoiser.reset()
+        previousMask = nil
+        faces = []
+        personBox = nil
+        exposure = ExposureController()
+    }
+
+    /// `framing` is asked where to crop, given the camera's full frame and
+    /// the largest face in it (both in camera coordinates).
+    func process(
+        _ pixelBuffer: CVPixelBuffer, effects e: CameraEffects, wantMask: Bool, wantFaces: Bool,
+        framing makeFraming: (_ frame: CGRect, _ face: CGRect?) -> Framing
+    ) -> Output {
+        let camera = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = camera.extent
         frame += 1
 
         let needFaces = wantFaces || e.touchUp > 0.01 || e.studioLight > 0.01 || e.lowLight == .auto
         if needFaces, frame % 5 == 1 { detectFaces(pixelBuffer, extent: extent) }
         if !needFaces { faces = [] }
 
-        // 1–2. Clean up sensor noise, then brighten if the room is dark.
         if frame % 6 == 1 || e.lowLight != .auto {
-            let region = faces.first?.insetBy(dx: -faces[0].width * 0.2, dy: -faces[0].height * 0.2).intersection(extent)
-            exposure.update(luma: e.lowLight == .auto ? averageLuma(image, in: region ?? extent) : 0.5, mode: e.lowLight)
-        }
-        let nr = CIFilter.noiseReduction()
-        nr.inputImage = image
-        nr.noiseLevel = Float(exposure.noiseLevel + 0.01 * e.touchUp)
-        nr.sharpness = 0.45
-        image = nr.outputImage ?? image
-        if exposure.ev > 0.02 {
-            let ex = CIFilter.exposureAdjust()
-            ex.inputImage = image
-            ex.ev = Float(exposure.ev)
-            image = ex.outputImage ?? image
-            let hs = CIFilter.highlightShadowAdjust()
-            hs.inputImage = image
-            hs.shadowAmount = Float(exposure.shadowLift)
-            hs.highlightAmount = 0.9  // keep a bright window from blowing out
-            image = hs.outputImage ?? image
+            let face = faces.first.map { $0.insetBy(dx: $0.width * 0.1, dy: $0.height * 0.1).intersection(extent) }
+            let luma = e.lowLight == .auto ? averageLuma(camera, in: face ?? extent) : 0.5
+            exposure.update(luma: luma, isFace: face != nil, mode: e.lowLight)
         }
 
-        // 3–4. Color.
+        // 1. Average out grain where nothing moves.
+        let clean = denoiser.apply(camera, noise: exposure.noise, context: context)
+
+        // 2. Crop, resize and mirror to the final picture.
+        let f = makeFraming(extent, faces.first)
+        let bounds = CGRect(origin: .zero, size: f.size)
+        let scale = f.size.height / f.crop.height
+        let flip = CGAffineTransform(translationX: f.size.width, y: 0).scaledBy(x: -1, y: 1)
+        var image = ImageTools.resample(clean, crop: f.crop, to: f.size)
+        if f.mirror { image = image.transformed(by: flip).cropped(to: bounds) }
+        // The same mapping for the faces found in the camera picture.
+        var toPicture = CGAffineTransform(scaleX: f.size.width / f.crop.width, y: scale).translatedBy(x: -f.crop.minX, y: -f.crop.minY)
+        if f.mirror { toPicture = toPicture.concatenating(flip) }
+        let faces = self.faces.map { $0.applying(toPicture) }
+
+        // The person mask comes from the clean picture, before any styling.
+        var mask: CIImage?
+        if e.replacesBackground || wantMask {
+            mask = personMask(image, framing: f)
+            if wantMask, frame % 8 == 1 || personBox == nil, let mask {
+                personBox = Self.boundingBox(of: mask, in: bounds, context: context) ?? personBox
+            }
+        }
+
+        // 3. Sharpen: webcams are soft, and enlarging a crop softens more.
+        // Less in the dark, where it would mostly sharpen grain.
+        let enlarged = min(1, max(0, Double(scale) - 1))
+        image = ImageTools.sharpened(image, amount: (0.35 + 0.4 * enlarged) * (1 - 0.8 * exposure.noise), radius: 1.6 * max(1, Double(scale)))
+
+        // 4. Brighten a dark room.
+        if exposure.ev > 0.02 { image = brighten(image, ev: exposure.ev) }
+
+        // 5. Color.
         image = applyWarmth(image, amount: e.warmth + lookWarmth(e.look))
         image = applyLook(image, e.look)
 
-        // 5. Studio light: a soft key light on the face, darker edges.
+        // 6. Studio light: a soft key light on the face, darker edges.
         if e.studioLight > 0.01, let face = faces.first {
             let center = CIVector(x: face.midX, y: face.midY)
-            let lit = CIFilter.exposureAdjust()
-            lit.inputImage = image
-            lit.ev = Float(0.55 * e.studioLight)
-            let glow = Self.radialMask(center: center, inner: face.width * 0.55, outer: face.width * 2.2, strength: 1, extent: extent)
-            image = Self.blend(lit.outputImage ?? image, over: image, mask: glow)
+            let glow = Self.radialMask(center: center, inner: face.width * 0.55, outer: face.width * 2.2, strength: 1, extent: bounds)
+            image = ImageTools.blend(brighten(image, ev: 0.7 * e.studioLight), over: image, mask: glow)
             let v = CIFilter.vignetteEffect()
             v.inputImage = image
             v.center = CGPoint(x: face.midX, y: face.midY)
-            v.radius = Float(max(extent.width, extent.height) * 0.55)
+            v.radius = Float(max(bounds.width, bounds.height) * 0.55)
             v.intensity = Float(0.55 * e.studioLight)
             v.falloff = 0.6
-            image = (v.outputImage ?? image).cropped(to: extent)
+            image = (v.outputImage ?? image).cropped(to: bounds)
         }
 
-        // 6. Touch up: soften skin inside each face, leaving the rest sharp.
+        // 7. Touch up: even out skin inside each face, keeping eyes, brows,
+        // lips and outlines sharp.
         if e.touchUp > 0.01, !faces.isEmpty {
-            let soft = image.clampedToExtent().applyingGaussianBlur(sigma: 1.5 + 3.5 * e.touchUp).cropped(to: extent)
-            var mask = CIImage(color: .black).cropped(to: extent)
+            var skin = CIImage(color: .black).cropped(to: bounds)
             for face in faces.prefix(3) {
                 let m = Self.radialMask(
-                    center: CIVector(x: face.midX, y: face.midY - face.height * 0.05),
-                    inner: face.width * 0.32, outer: face.width * 0.62,
-                    strength: 0.75 * e.touchUp, extent: extent, verticalStretch: 1.3
+                    center: CIVector(x: face.midX, y: face.midY),
+                    inner: face.width * 0.4, outer: face.width * 0.68,
+                    strength: 0.85 * e.touchUp, extent: bounds, verticalStretch: 1.3
                 )
                 let maxed = CIFilter.maximumCompositing()
                 maxed.inputImage = m
-                maxed.backgroundImage = mask
-                mask = maxed.outputImage ?? mask
+                maxed.backgroundImage = skin
+                skin = maxed.outputImage ?? skin
             }
-            image = Self.blend(soft, over: image, mask: mask)
+            image = ImageTools.blend(Self.smoothedSkin(image, faceWidth: faces[0].width), over: image, mask: skin)
         }
 
-        // 7. Background.
-        var mask: CIImage?
-        if e.replacesBackground || wantMask {
-            mask = personMask(pixelBuffer, extent: extent)
-            if wantMask, frame % 8 == 1 || personBox == nil, let mask {
-                personBox = Self.boundingBox(of: mask, in: extent, context: context) ?? personBox
-            }
-        }
-        if e.replacesBackground, let mask, let bg = backgroundImage(e.background, original: image, extent: extent) {
-            image = Self.blend(image, over: bg, mask: mask)
+        // 8. Background.
+        if e.replacesBackground, let mask, let bg = backgroundImage(e.background, original: image, mask: mask, extent: bounds) {
+            // Edge pixels still contain some of your real room; use your own
+            // colors there, so there's no outline of it around you.
+            var person = image
+            if case .blur = e.background {} else { person = Self.cleanEdges(image, mask: mask) }
+            image = ImageTools.blend(person, over: bg, mask: mask)
         }
 
-        return Output(image: image.cropped(to: extent), mask: mask, face: faces.first, personBox: personBox)
+        return Output(image: image.cropped(to: bounds), mask: mask, personBox: personBox)
     }
 
     // MARK: Analysis
@@ -133,27 +170,137 @@ final class CameraEffectsRenderer {
         if !found.isEmpty || frame % 30 == 1 { faces = found }
     }
 
-    private func averageLuma(_ image: CIImage, in rect: CGRect) -> Double {
+    /// Average brightness as displayed (sRGB), 0…1.
+    func averageLuma(_ image: CIImage, in rect: CGRect) -> Double {
         let avg = CIFilter.areaAverage()
         avg.inputImage = image
         avg.extent = rect.isEmpty ? image.extent : rect
         guard let out = avg.outputImage else { return 0.5 }
         var px = [UInt8](repeating: 0, count: 4)
-        context.render(out, toBitmap: &px, rowBytes: 4, bounds: out.extent, format: .RGBA8, colorSpace: nil)
+        // Ask for sRGB explicitly: without a color space Core Image returns
+        // linear light, which reads a normal room (0.5) as dark (0.2).
+        context.render(out, toBitmap: &px, rowBytes: 4, bounds: out.extent, format: .RGBA8, colorSpace: VideoColor.sRGB)
         return (0.2126 * Double(px[0]) + 0.7152 * Double(px[1]) + 0.0722 * Double(px[2])) / 255
     }
 
-    private func personMask(_ pixelBuffer: CVPixelBuffer, extent: CGRect) -> CIImage? {
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
+    /// Finds the person and refines the outline against the picture itself.
+    func personMask(_ image: CIImage, framing: Framing) -> CIImage? {
+        // Vision scales its input down anyway; give it the final crop so all
+        // of its resolution goes to what's in the video.
+        let s = min(1, 1024 / max(framing.size.width, framing.size.height))
+        let small = CGSize(width: (framing.size.width * s).rounded(), height: (framing.size.height * s).rounded())
+        guard let input = visionPool.next(small) else { return nil }
+        context.render(
+            ImageTools.resample(image, crop: CGRect(origin: .zero, size: framing.size), to: small),
+            to: input, bounds: CGRect(origin: .zero, size: small), colorSpace: VideoColor.sRGB
+        )
+
+        let started = CFAbsoluteTimeGetCurrent()
+        let handler = VNImageRequestHandler(cvPixelBuffer: input, options: [:])
         guard (try? handler.perform([segmentation])) != nil,
-              let maskBuffer = segmentation.results?.first?.pixelBuffer else { return nil }
-        let mask = CIImage(cvPixelBuffer: maskBuffer)
-        // The mask is low resolution; scale it up and soften the edge.
-        return mask
-            .transformed(by: CGAffineTransform(scaleX: extent.width / mask.extent.width, y: extent.height / mask.extent.height))
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: 2.5)
-            .cropped(to: extent)
+              let raw = segmentation.results?.first?.pixelBuffer else { return previousMask?.image }
+        adaptMaskQuality(milliseconds: (CFAbsoluteTimeGetCurrent() - started) * 1000)
+
+        // The mask holds plain numbers, not colors: no color conversion.
+        let mask = CIImage(cvPixelBuffer: raw, options: [.colorSpace: NSNull()])
+        var refined = Self.refine(mask, guide: image, size: framing.size)
+
+        // Average with the previous mask so the outline doesn't shimmer.
+        if let previousMask, previousMask.framing == framing {
+            let mix = CIFilter.dissolveTransition()
+            mix.inputImage = previousMask.image
+            mix.targetImage = refined
+            mix.time = 0.65
+            refined = (mix.outputImage ?? refined).cropped(to: refined.extent)
+        }
+        guard let store = maskPool.next(framing.size) else { return refined }
+        context.render(refined, to: store, bounds: refined.extent, colorSpace: nil)
+        let saved = CIImage(cvPixelBuffer: store, options: [.colorSpace: NSNull()])
+        previousMask = (saved, framing)
+        return saved
+    }
+
+    /// The most accurate mask takes about 30 ms on some Macs, too slow for
+    /// smooth video. Drop to the faster one if this Mac can't keep up.
+    private func adaptMaskQuality(milliseconds: Double) {
+        guard segmentation.qualityLevel == .accurate, frame > 15 else { return }
+        maskMilliseconds = maskMilliseconds == 0 ? milliseconds : maskMilliseconds * 0.9 + milliseconds * 0.1
+        if maskMilliseconds > 20 {
+            segmentation.qualityLevel = .balanced
+            previousMask = nil
+        }
+    }
+
+    /// Enlarges the low-resolution mask, snapping its outline to edges in
+    /// the picture, then tightens the soft border.
+    static func refine(_ mask: CIImage, guide: CIImage, size: CGSize) -> CIImage {
+        let bounds = CGRect(origin: .zero, size: size)
+        let enlarged = ImageTools.resample(mask, crop: mask.extent, to: size)
+        var out = enlarged
+        if let f = CIFilter(name: "CIGuidedFilter") {
+            f.setValue(enlarged.clampedToExtent(), forKey: kCIInputImageKey)
+            f.setValue(guide.clampedToExtent(), forKey: "inputGuideImage")
+            f.setValue(max(4, size.height / 180), forKey: kCIInputRadiusKey)
+            f.setValue(0.0005, forKey: "inputEpsilon")
+            out = f.outputImage?.cropped(to: bounds) ?? enlarged
+        }
+        return ImageTools.levels(out, low: 0.15, high: 0.9).cropped(to: bounds)
+    }
+
+    /// Replaces the colors along the outline with colors from just inside it.
+    static func cleanEdges(_ image: CIImage, mask: CIImage) -> CIImage {
+        let extent = image.extent
+        let inside = ImageTools.levels(mask, low: 0.85, high: 0.98)
+        let clear = CIImage(color: .clear).cropped(to: extent)
+        // Blurring the solid part spreads its colors outward; dividing by
+        // the blurred coverage (the matrix does this) makes them full strength.
+        let spread = ImageTools.blend(image, over: clear, mask: inside)
+            .applyingGaussianBlur(sigma: max(3, extent.height / 200)).cropped(to: extent)
+        let solid = CIFilter.colorMatrix()
+        solid.inputImage = spread
+        solid.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        solid.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        guard let colors = solid.outputImage?.cropped(to: extent) else { return image }
+        // Where nothing solid is nearby (fine strands), keep the original.
+        let coverage = CIFilter.colorMatrix()
+        coverage.inputImage = spread
+        coverage.rVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        coverage.gVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        coverage.bVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        coverage.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        coverage.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        let near = ImageTools.levels((coverage.outputImage ?? inside).cropped(to: extent), low: 0.02, high: 0.15)
+        let filled = ImageTools.blend(colors, over: image, mask: near)
+        return ImageTools.blend(image, over: filled, mask: inside)
+    }
+
+    /// Evens out blotches while leaving strong edges (eyes, lips) alone.
+    static func smoothedSkin(_ image: CIImage, faceWidth: CGFloat) -> CIImage {
+        guard let f = CIFilter(name: "CIGuidedFilter") else {
+            return ImageTools.blurred(image, sigma: max(1.5, faceWidth / 120))
+        }
+        f.setValue(image.clampedToExtent(), forKey: kCIInputImageKey)
+        f.setValue(image.clampedToExtent(), forKey: "inputGuideImage")
+        f.setValue(max(3, faceWidth / 40), forKey: kCIInputRadiusKey)
+        f.setValue(0.002, forKey: "inputEpsilon")
+        return f.outputImage?.cropped(to: image.extent) ?? image
+    }
+
+    func brighten(_ image: CIImage, ev: Double) -> CIImage {
+        let step = (ev * 50).rounded() / 50
+        let data: Data
+        if let curve, curve.ev == step {
+            data = curve.data
+        } else {
+            data = LowLightCurve.table(ev: step).flatMap { [$0, $0, $0] }.withUnsafeBufferPointer { Data(buffer: $0) }
+            curve = (step, data)
+        }
+        let f = CIFilter.colorCurves()
+        f.inputImage = image
+        f.curvesData = data
+        f.curvesDomain = CIVector(x: 0, y: 1)
+        f.colorSpace = VideoColor.sRGB
+        return f.outputImage ?? image
     }
 
     /// Bounding box of mask pixels above 50%, from a small downsampled render.
@@ -178,12 +325,12 @@ final class CameraEffectsRenderer {
 
     // MARK: Building blocks
 
-    private func backgroundImage(_ bg: CameraEffects.Background, original: CIImage, extent: CGRect) -> CIImage? {
+    private func backgroundImage(_ bg: CameraEffects.Background, original: CIImage, mask: CIImage, extent: CGRect) -> CIImage? {
         switch bg {
         case .none:
             return nil
         case .blur(let strength):
-            return original.clampedToExtent().applyingGaussianBlur(sigma: 10 + 30 * strength).cropped(to: extent)
+            return Self.blurredRoom(original, mask: mask, sigma: (10 + 30 * strength) * Double(extent.height) / 1080)
         case .color(let c):
             return CIImage(color: CIColor(red: c.red, green: c.green, blue: c.blue)).cropped(to: extent)
         case .gradient(let index):
@@ -204,15 +351,29 @@ final class CameraEffectsRenderer {
             if let background, background.key == key { return background.image }
             guard let source = CIImage(contentsOf: URL(fileURLWithPath: path)) else { return nil }
             // Fill the frame, centered.
-            let s = max(extent.width / source.extent.width, extent.height / source.extent.height)
-            let scaled = source.transformed(by: CGAffineTransform(scaleX: s, y: s))
-            let moved = scaled.transformed(by: CGAffineTransform(
-                translationX: extent.midX - scaled.extent.midX, y: extent.midY - scaled.extent.midY
-            ))
-            let img = moved.cropped(to: extent)
+            let crop = StudioFraming.crop(frame: source.extent, ratio: extent.width / extent.height, focus: nil)
+            let filled = ImageTools.resample(source, crop: crop, to: extent.size)
+            // Render once; decoding and scaling a photo every frame is slow.
+            guard let store = ImageTools.makeBuffer(extent.size) else { return filled }
+            context.render(filled, to: store, bounds: extent, colorSpace: VideoColor.sRGB)
+            let img = CIImage(cvPixelBuffer: store, options: [.colorSpace: VideoColor.sRGB])
             background = (key, img)
             return img
         }
+    }
+
+    /// Blurs the room without you in it, so your outline doesn't glow.
+    static func blurredRoom(_ image: CIImage, mask: CIImage, sigma: Double) -> CIImage {
+        let extent = image.extent
+        let clear = CIImage(color: .clear).cropped(to: extent)
+        let you = ImageTools.levels(ImageTools.blurred(mask, sigma: 4), low: 0.02, high: 0.3)
+        let room = ImageTools.blend(clear, over: image, mask: you)
+        let solid = CIFilter.colorMatrix()
+        solid.inputImage = room.applyingGaussianBlur(sigma: sigma).cropped(to: extent)
+        solid.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        solid.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        let plain = ImageTools.blurred(image, sigma: sigma)
+        return (solid.outputImage ?? plain).cropped(to: extent)
     }
 
     private func lookWarmth(_ look: CameraEffects.Look) -> Double {
@@ -277,13 +438,5 @@ final class CameraEffectsRenderer {
                 .translatedBy(x: -center.x, y: -center.y))
         }
         return out.cropped(to: extent)
-    }
-
-    static func blend(_ top: CIImage, over bottom: CIImage, mask: CIImage) -> CIImage {
-        let f = CIFilter.blendWithMask()
-        f.inputImage = top
-        f.backgroundImage = bottom
-        f.maskImage = mask
-        return f.outputImage ?? bottom
     }
 }

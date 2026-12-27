@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Observation
 import QuartzCore
 import RecapCore
 import Vision
@@ -69,7 +70,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var studioAspect: VideoAspect?
         var effects = CameraEffects()
         var previewEnabled = false
-        var onStudioFrame: ((CIImage, CMTime) -> Void)?
+        var displayLongSide: CGFloat = 960
+        var onStudioFrame: ((CVPixelBuffer, CMTime) -> Void)?
         var onAudio: ((CMSampleBuffer) -> Void)?
     }
 
@@ -90,7 +92,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     var effects: CameraEffects {
         get { lock.withLock { config.effects } }
-        set { lock.withLock { config.effects = newValue } }
+        set {
+            let old = lock.withLock { () -> CameraEffects in
+                defer { config.effects = newValue }
+                return config.effects
+            }
+            if old.resolution != newValue.resolution, users > 0 { restart() }
+        }
+    }
+
+    /// Long side of the bubble on screen, in pixels. Frames for display are
+    /// resized to this, because letting the window shrink a 1080p picture to
+    /// a small bubble makes it shimmer and look rough.
+    var displayLongSide: CGFloat {
+        get { lock.withLock { config.displayLongSide } }
+        set { lock.withLock { config.displayLongSide = max(64, newValue) } }
     }
 
     /// Whether to also render the full frame for the effects window.
@@ -100,7 +116,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// Camera only recording: processed, cropped frames with their capture time.
-    var onStudioFrame: ((CIImage, CMTime) -> Void)? {
+    /// Pixels are in the video's color space, ready to be written.
+    var onStudioFrame: ((CVPixelBuffer, CMTime) -> Void)? {
         get { lock.withLock { config.onStudioFrame } }
         set { lock.withLock { config.onStudioFrame = newValue } }
     }
@@ -111,13 +128,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         set { lock.withLock { config.onAudio = newValue } }
     }
 
-    /// The format the camera is delivering, e.g. 1920×1080.
-    private(set) var activeResolution: CGSize?
+    /// What the camera is really delivering, measured from its frames.
+    let status = CameraStatus()
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "app.recap.camera", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "app.recap.camera-audio", qos: .userInitiated)
     private let renderer = CameraEffectsRenderer()
+    private let studioPool = BufferPool()
+    private var device: AVCaptureDevice?
+    private var measured = (size: CGSize.zero, frames: 0, since: CFAbsoluteTimeGetCurrent())
     private var cropRect: CGRect?
     private var users = 0
     private var deviceID: String?
@@ -148,7 +168,32 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             try configure(deviceID: deviceID)
         }
         users += 1
-        if !session.isRunning { queue.async { self.session.startRunning() } }
+        if !session.isRunning { queue.async { self.startSession() } }
+    }
+
+    /// Applies a newly picked camera mode.
+    private func restart() {
+        queue.async {
+            self.session.stopRunning()
+            self.renderer.reset()
+            self.cropRect = nil
+            self.startSession()
+        }
+    }
+
+    private func startSession() {
+        withCameraMode { self.session.startRunning() }
+    }
+
+    /// Runs `body` with our chosen camera mode in force. On the Mac, a
+    /// capture session puts the camera back to its own default (often 720p)
+    /// when it starts or is reconfigured, unless the device stays locked
+    /// until that's done.
+    private func withCameraMode(_ body: () -> Void) {
+        guard let device, (try? device.lockForConfiguration()) != nil else { return body() }
+        defer { device.unlockForConfiguration() }
+        Self.applyBestFormat(to: device, preferred: effects.resolution)
+        body()
     }
 
     /// Stops the camera when nobody is using it any more.
@@ -171,9 +216,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw CameraError.noCamera }
         session.addInput(input)
-        Self.selectBestFormat(device)
-        let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        activeResolution = CGSize(width: Int(dims.width), height: Int(dims.height))
+        self.device = device
 
         let output = AVCaptureVideoDataOutput()
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -182,33 +225,37 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard session.canAddOutput(output) else { throw CameraError.noCamera }
         session.addOutput(output)
         self.deviceID = deviceID
+        status.formats = Self.formats(of: device)
         resetFraming()
+        // A switch while running: the session reconfigures itself on commit.
+        if session.isRunning { restart() }
     }
 
-    /// Cheap webcams default to 720p or lower. Pick the largest format up to
-    /// 1080p that does 30 fps.
-    private static func selectBestFormat(_ device: AVCaptureDevice) {
-        let candidates = device.formats.filter { format in
-            let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            return d.width <= 1920 && d.height <= 1080
-                && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29 }
-        }
-        guard let best = candidates.max(by: { a, b in
-            let da = CMVideoFormatDescriptionGetDimensions(a.formatDescription)
-            let db = CMVideoFormatDescriptionGetDimensions(b.formatDescription)
-            return Int(da.width) * Int(da.height) < Int(db.width) * Int(db.height)
-        }) else { return }
-        do {
-            try device.lockForConfiguration()
-            device.activeFormat = best
-            if best.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
-                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
-                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
-            }
-            device.unlockForConfiguration()
-        } catch {
-            // Keep the default format.
-        }
+    /// The camera's smooth modes, largest first, for the settings menu.
+    static func formats(of device: AVCaptureDevice) -> [CameraFormat] {
+        let all = Set(device.formats.map(describe)).filter { $0.maxFrameRate >= 23 }
+        var byName: [String: CameraFormat] = [:]
+        for f in all where f.maxFrameRate > (byName[f.name]?.maxFrameRate ?? 0) { byName[f.name] = f }
+        return byName.values.sorted { $0.width * $0.height > $1.width * $1.height }
+    }
+
+    private static func describe(_ format: AVCaptureDevice.Format) -> CameraFormat {
+        let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return CameraFormat(width: Int(d.width), height: Int(d.height), maxFrameRate: format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
+    }
+
+    /// Picks the sharpest mode that's still smooth, at 30 fps when possible.
+    /// The device must be locked.
+    private static func applyBestFormat(to device: AVCaptureDevice, preferred: String?) {
+        guard let index = CameraFormat.best(of: device.formats.map(describe), preferred: preferred) else { return }
+        let format = device.formats[index]
+        if device.activeFormat != format { device.activeFormat = format }
+        // Only values the camera lists are allowed; anything else throws.
+        guard let range = format.videoSupportedFrameRateRanges.max(by: { $0.maxFrameRate < $1.maxFrameRate }) else { return }
+        let thirty = CMTime(value: 1, timescale: 30)
+        let duration = range.minFrameDuration <= thirty && range.maxFrameDuration >= thirty ? thirty : range.minFrameDuration
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
     }
 
     /// Adds the microphone to the camera session so Camera only recordings
@@ -230,20 +277,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             AVLinearPCMIsNonInterleaved: false,
         ]
         output.setSampleBufferDelegate(self, queue: audioQueue)
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        guard session.canAddInput(input), session.canAddOutput(output) else { throw CameraError.noMicrophone }
-        session.addInput(input)
-        session.addOutput(output)
+        var added = false
+        withCameraMode {
+            session.beginConfiguration()
+            if session.canAddInput(input), session.canAddOutput(output) {
+                session.addInput(input)
+                session.addOutput(output)
+                added = true
+            }
+            session.commitConfiguration()
+        }
+        guard added else { throw CameraError.noMicrophone }
         audioInput = input
         audioOutput = output
     }
 
     func removeMicrophone() {
-        session.beginConfiguration()
-        if let audioInput { session.removeInput(audioInput) }
-        if let audioOutput { session.removeOutput(audioOutput) }
-        session.commitConfiguration()
+        withCameraMode {
+            session.beginConfiguration()
+            if let audioInput { session.removeInput(audioInput) }
+            if let audioOutput { session.removeOutput(audioOutput) }
+            session.commitConfiguration()
+        }
         audioInput = nil
         audioOutput = nil
     }
@@ -260,71 +315,87 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             return
         }
         guard let pixelBuffer = sampleBuffer.imageBuffer else { return }
+        measure(pixelBuffer)
         let cfg = lock.withLock { config }
         let wantMask = cfg.studioAspect == nil && cfg.shape == .cutout
         let processed = renderer.process(
             pixelBuffer, effects: cfg.effects, wantMask: wantMask,
             wantFaces: cfg.studioAspect != nil && cfg.effects.autoFrame
-        )
-        var image = processed.image
-        var mask = processed.mask
-        var face = processed.face
-        var person = processed.personBox
-        let extent = image.extent
-
-        if cfg.effects.mirror {
-            let flip = CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -extent.width, y: 0)
-            image = image.transformed(by: flip)
-            mask = mask?.transformed(by: flip)
-            face = face?.applying(flip)
-            person = person?.applying(flip)
-        }
-
-        let target: CGRect
-        if let aspect = cfg.studioAspect {
+        ) { frame, face in
+            guard let aspect = cfg.studioAspect else {
+                // The whole picture, at most 1080 on the short side.
+                let s = min(1, 1080 / min(frame.width, frame.height))
+                let size = CGSize(width: (frame.width * s).rounded(), height: (frame.height * s).rounded())
+                return .init(crop: frame, size: size, mirror: cfg.effects.mirror)
+            }
             let focus = cfg.effects.autoFrame ? face.map { CGPoint(x: $0.midX, y: $0.midY) } : nil
-            let desired = StudioFraming.crop(frame: extent, ratio: aspect.ratio, focus: focus)
+            let desired = StudioFraming.crop(frame: frame, ratio: aspect.ratio, focus: focus)
             let rect = cropRect.map { StudioFraming.ease($0, toward: desired, amount: 0.12) } ?? desired
             cropRect = rect
-            target = rect.integral.intersection(extent)
-            if let onStudioFrame = cfg.onStudioFrame {
-                let studio = image.cropped(to: target).transformed(by: CGAffineTransform(translationX: -target.minX, y: -target.minY))
-                onStudioFrame(studio, sampleBuffer.presentationTimeStamp)
-            }
+            return .init(crop: rect, size: aspect.outputSize, mirror: cfg.effects.mirror)
+        }
+
+        var image = processed.image
+        let extent = image.extent
+        let context = renderer.context
+        var target = extent
+        if cfg.studioAspect != nil {
+            // Render once, in the video's colors; the recorder writes this
+            // buffer as is and the preview below is made from it.
+            guard let buffer = studioPool.next(extent.size) else { return }
+            context.render(image, to: buffer, bounds: extent, colorSpace: VideoColor.videoSpace)
+            cfg.onStudioFrame?(buffer, sampleBuffer.presentationTimeStamp)
+            image = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: VideoColor.videoSpace])
         } else {
             switch cfg.shape {
             case .circle, .roundedSquare:
                 let side = min(extent.width, extent.height)
                 target = CGRect(x: (extent.width - side) / 2, y: (extent.height - side) / 2, width: side, height: side)
             case .cutout:
-                guard let mask else { return }
-                image = CameraEffectsRenderer.blend(image, over: CIImage(color: .clear).cropped(to: extent), mask: mask)
-                if let person {
-                    let framed = Self.torsoFrame(person: person, in: extent)
+                guard let mask = processed.mask else { return }
+                let person = cfg.effects.replacesBackground ? image : CameraEffectsRenderer.cleanEdges(image, mask: mask)
+                image = ImageTools.blend(person, over: CIImage(color: .clear).cropped(to: extent), mask: mask)
+                if let box = processed.personBox {
+                    let framed = Self.torsoFrame(person: box, in: extent)
                     cropRect = cropRect.map { StudioFraming.ease($0, toward: framed, amount: 0.25) } ?? framed
                 }
-                target = cropRect ?? extent
+                target = (cropRect ?? extent).integral.intersection(extent)
             }
         }
 
-        let srgb = CGColorSpace(name: CGColorSpace.sRGB)
-        let context = renderer.context
-        guard let cg = context.createCGImage(image.cropped(to: target), from: target, format: .RGBA8, colorSpace: srgb) else { return }
-        var full: CGImage?
-        if cfg.previewEnabled {
-            // A smaller copy is plenty for the settings preview.
-            let s = min(1, 960 / extent.width)
-            let small = processed.image
-                .transformed(by: cfg.effects.mirror ? CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -extent.width, y: 0) : .identity)
-                .transformed(by: CGAffineTransform(scaleX: s, y: s))
-            full = context.createCGImage(small, from: small.extent, format: .RGBA8, colorSpace: srgb)
-        }
+        guard let cg = displayImage(image, target, longSide: cfg.displayLongSide) else { return }
+        // The effects window shows the same picture, at its own size.
+        let full = cfg.previewEnabled ? displayImage(processed.image, extent, longSide: 960) : nil
         DispatchQueue.main.async {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             self.layer.contents = cg
             if let full { self.previewLayer.contents = full }
             CATransaction.commit()
+        }
+    }
+
+    /// A copy at the size it's shown on screen.
+    private func displayImage(_ image: CIImage, _ rect: CGRect, longSide: CGFloat) -> CGImage? {
+        let s = min(1, longSide / max(rect.width, rect.height))
+        let size = CGSize(width: (rect.width * s).rounded(), height: (rect.height * s).rounded())
+        let small = ImageTools.resample(image, crop: rect, to: size)
+        return renderer.context.createCGImage(small, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: VideoColor.sRGB)
+    }
+
+    /// Counts frames and notes their size, so the settings can show what the
+    /// camera really does rather than what was asked for.
+    private func measure(_ buffer: CVPixelBuffer) {
+        let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        if size != measured.size { measured = (size, 0, CFAbsoluteTimeGetCurrent()) }
+        measured.frames += 1
+        let elapsed = CFAbsoluteTimeGetCurrent() - measured.since
+        guard elapsed >= 2 else { return }
+        let rate = Double(measured.frames) / elapsed
+        measured = (size, 0, CFAbsoluteTimeGetCurrent())
+        DispatchQueue.main.async {
+            self.status.resolution = size
+            self.status.frameRate = rate
         }
     }
 
@@ -344,6 +415,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         rect.origin.y = min(max(extent.minY, rect.origin.y), extent.maxY - height)
         return rect.integral
     }
+}
+
+/// What the camera is delivering right now. Updated on the main thread.
+@Observable
+final class CameraStatus {
+    var resolution: CGSize?
+    var frameRate: Double?
+    var formats: [CameraFormat] = []
 }
 
 enum CameraError: Error, LocalizedError {

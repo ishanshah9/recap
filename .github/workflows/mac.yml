@@ -1,5 +1,5 @@
-# Builds the real app and runs the tests on a Mac for every push, so compile
-# errors show up here instead of in someone's Xcode.
+# Builds the real app and tests it on a Mac for every push, so compile errors
+# and picture-quality regressions show up here instead of in someone's Xcode.
 name: Mac build
 
 on:
@@ -14,36 +14,50 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  app:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: Tool versions
+      - name: Generate the Xcode project
         run: |
-          sw_vers
           xcodebuild -version
-          swift --version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate --spec project.yml
+      - name: Build the app
+        run: ./scripts/ci-xcodebuild.sh -scheme Recap build
 
+  core-tests:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+
+  picture-quality:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch test portraits
+        continue-on-error: true
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pyarrow fsspec aiohttp pillow
+          "$RUNNER_TEMP/venv/bin/python" scripts/fetch-portraits.py "$RUNNER_TEMP/portraits" 8
       - name: Generate the Xcode project
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate --spec project.yml
-
-      - name: Build the app
-        run: |
-          set -o pipefail
-          xcodebuild -project Recap.xcodeproj -scheme Recap -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || status=$?
-          # Surface compiler errors as annotations on the commit.
-          grep -E '^/.*\.swift:[0-9]+:[0-9]+: error: ' build.log | sort -u | head -40 | \
-            sed -E "s#^$PWD/##; s#^([^:]+):([0-9]+):([0-9]+): error: (.*)#::error file=\1,line=\2,col=\3::\4#" || true
-          grep -E '^(xcodebuild: )?error: ' build.log | sort -u | head -10 | sed -E 's#^#::error::#' || true
-          tail -5 build.log
-          exit ${status:-0}
-
-      - name: Core tests
+      - name: Measure
+        env:
+          TEST_RUNNER_RECAP_PORTRAITS: ${{ runner.temp }}/portraits
+          TEST_RUNNER_RECAP_FRAMES: ${{ runner.temp }}/frames
+        run: ./scripts/ci-xcodebuild.sh -scheme RecapMediaTests test
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: swift test 2>&1 | tail -40
+        with:
+          name: frames
+          path: ${{ runner.temp }}/frames
+          retention-days: 1
+          if-no-files-found: ignore
